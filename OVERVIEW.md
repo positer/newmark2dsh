@@ -1,5 +1,19 @@
 # Package overview
 
+## 2026-12-08 NewMate 通信工具族
+
+- `packages/newmark-core/components/newmate/lib/communication-tools.js` 读取并验证 `config/newmate-communication.json`，投影发送工具 schema，校验模型参数，并派发指定的 ClawBot 或共享注册表后端。
+- `components/newmate/index.js` 装配通信族和兼容的共享文件入口。`component.js` 按回合构建私有发送工具并在调用时检查主动发送窗口。`lib/startup-checks.js` 过滤通信后端。
+- `components/newmate/lib/wechat-channel.js` 对模型主动汇报预留并发名额并去重。`scripts/verify-newmate-communication.mjs` 验证模型工具决策、静默、配置变更与插件转发，`scripts/verify-newmate-wechat-channel.mjs` 以本地 HTTP 夹具核对通道发送。
+
+## 2026-12-08 桌宠短句、pretoken 与模型窗口
+
+- `packages/newmark-core/client.js` 轮换 NewMate 顶栏短句。`components/newmate/lib/companion-hints.js` 提供短句格式和本地问候。`components/newmate/component.js` 仅在可用桌面空闲时调用限额模型生成，将结果保存到 `newMate/companion-hints.json`；`index.js` 将列表提供给面板。
+- `components/newmate/lib/startup-checks.js` 读取 `config/newmate-pretoken.json`，把具名工具和参数派发给共享注册表。文件内容指纹、单次采集和有界结果保证热重载后的提示与配置一致。
+- `components/agent-api/component.js` 从真实作用域选择通用工具。受限的私有定义由 NewMate 挂载行提供，经 `lib/newmate-context.js` 交给一次 Agent API 调用。
+- `components/agent-api/lib/core-model.js` 读取模型窗口。`lib/loop.js` 估算请求总 token，并用提供方的总量校准，按 80% 触发三层记忆扫掠。`lib/llm-seam.js` 在单次循环内复用既有消息的线格式投影。
+- `scripts/verify-newmate-runtime-policy.mjs` 覆盖配置热重载、工具隔离、空闲短句、80% 阈值和缓存。`scripts/verify-newmate-full-rag.mjs` 用本机 DSH 原生文件工具交叉核对模型实际工具声明。
+
 ## 2026-12-07 NewMate 0.3.97 实测
 
 - 用当前安装的 DSH 0.2.3-alpha.4 原生工具注册表与实际 Agent API 跑到模型请求边界。模型流由本地脚本驱动，实测数据留在本机。

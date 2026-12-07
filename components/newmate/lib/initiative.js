@@ -39,14 +39,16 @@ export const INITIATIVE_DEFAULTS={initiative:true,pace:'balanced',quietEnabled:t
  * things the user can see and reason about.
  */
 export const PACES={
-  quiet:{gap:8*HOUR,threshold:0.85,timeWeight:0.15},
-  balanced:{gap:4*HOUR,threshold:0.6,timeWeight:0.25},
-  active:{gap:2*HOUR,threshold:0.4,timeWeight:0.35},
+  quiet:{gap:8*HOUR,threshold:0.85,timeWeight:0.15,forcedInterval:24*HOUR},
+  balanced:{gap:4*HOUR,threshold:0.6,timeWeight:0.25,forcedInterval:12*HOUR},
+  active:{gap:2*HOUR,threshold:0.4,timeWeight:0.35,forcedInterval:4*HOUR},
 };
 /** The level's evidence threshold: what the workspace accumulator must reach. */
 export const paceThreshold=pace=>(PACES[pace]||PACES.balanced).threshold;
 /** The level's quiet-time weight per gap. */
 export const paceTimeWeight=pace=>(PACES[pace]||PACES.balanced).timeWeight;
+/** Independent forced-proactive interval (24h/12h/4h), not threshold-driven. */
+export const paceForcedInterval=pace=>(PACES[pace]||PACES.balanced).forcedInterval;
 const clock=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 export function localClock(time){const p=Object.fromEntries(clock.formatToParts(new Date(time)).map(p=>[p.type,p.value]));const hour=Number(p.hour);return{day:`${p.year}-${p.month}-${p.day}`,hour,minute:Number(p.minute),minutes:hour*60+Number(p.minute)};}
 /**
@@ -82,6 +84,26 @@ export function initiativeGate(settings,state,time,{ready=true,readerFocused=fal
  return{allowed:reason==='ready',reason,pace,threshold:pace.threshold,timeWeight:pace.timeWeight};
 }
 export function nextGap(settings,state){const pace=PACES[settings.pace]||PACES.balanced;return Math.max(pace.gap,Math.min(DAY,pace.gap*2**Math.min(3,state.unanswered||0)));}
+
+/**
+ * Independent periodic forced proactive gate (低=24h / 中=12h / 高=4h).
+ *
+ * Not threshold-driven and does not consume or alter threshold margins/cooldowns;
+ * governed by companion/initiative switches, snooze, quiet hours, startup settle and busy state.
+ */
+export function forcedInitiativeGate(settings,state,time,{busy=false}={},bootReadyAt=0){
+ const intervalMs=paceForcedInterval(settings.pace);
+ const anchor=Math.max(Number(state?.lastForcedAt)||0,Number(state?.enabledAt)||0);
+ const nextForcedAt=anchor?anchor+intervalMs:0;
+ let reason='ready';
+ if(!settings.companion||!settings.initiative)reason='disabled';
+ else if(settings.snoozeUntil>time)reason='snoozed';
+ else if(isQuiet(settings,time))reason='quiet_hours';
+ else if(time<bootReadyAt)reason='startup_settle';
+ else if(busy)reason='busy';
+ else if(!anchor||time<nextForcedAt)reason='waiting';
+ return{allowed:reason==='ready',reason,intervalMs,anchor,nextForcedAt};
+}
 export function messageGate(settings,state,time,text,topic,engagedAt=0){
  if(!settings.companion||!settings.initiative)return'disabled';if(settings.snoozeUntil>time)return'snoozed';if(isQuiet(settings,time))return'quiet_hours';
  if(time-Math.max(engagedAt,state.lastUserAt||0,state.lastReadAt||0)<45*MINUTE)return'recent_conversation';

@@ -1,4 +1,4 @@
-import { hasToolCatalog } from '../../../lib/tool-batch.js';
+import { probeToolCatalog } from '../../../lib/tool-batch.js';
 
 /**
  * Newmark Core — the **agent-api contract**, as pure code.
@@ -458,7 +458,8 @@ export function probeCapabilities(services = {}, context = {}) {
   const model = context.model && typeof context.model === 'object' ? context.model : null;
   const modelOk = model?.ok === true;
   const llmOk = isFn(llm?.stream);
-  const catalogOk = hasToolCatalog(tools);
+  const catalogProbe = probeToolCatalog(tools);
+  const catalogOk = catalogProbe.ok;
   const dispatchOk = isFn(tools?.execute);
 
   return [
@@ -475,12 +476,12 @@ export function probeCapabilities(services = {}, context = {}) {
       'catalog.read',
       'read',
       catalogOk ? 'available' : 'unavailable',
-      'catalog_unavailable',
-      'ctx.tools.schemas/getAll',
+      catalogProbe.unavailableRoot ? 'tools_unavailable' : 'catalog_unavailable',
+      'ctx.tools.getAll',
       catalogOk
         ? 'the registry projects its visible definitions onto model-facing schemas'
         : hasTools
-          ? 'the injected tools service has no schemas() or getAll() method'
+          ? catalogProbe.reason
           : 'the tools service is not reachable from this scope',
     ),
     capability(

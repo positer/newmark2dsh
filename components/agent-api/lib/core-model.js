@@ -132,7 +132,7 @@ export async function verifyModelAvailable(llm, selection) {
     try{
       const info=await llm.resolveModelInfo(selection.provider,selection.model);
       if(info?.provider!==selection.provider||info?.id!==selection.model)return{verified:false,code:'model_unavailable',reason:'DSH returned model metadata for a different provider/model'};
-      return{verified:true,code:'',reason:'DSH exact model resolver accepted the authorised provider/model'};
+      return{verified:true,code:'',reason:'DSH exact model resolver accepted the authorised provider/model',contextWindow:info.context?.contextWindow};
     }catch(error){
       if(['NO_ADAPTER','UNKNOWN_MODEL','INVALID_MODEL_INFO'].includes(error?.code))return{verified:false,code:'model_unavailable',reason:String(error.message)};
       return{verified:null,code:'model_unverified',reason:'DSH exact model lookup failed: '+String(error.message)};
@@ -167,10 +167,10 @@ export async function verifyModelAvailable(llm, selection) {
       reason: `the provider ${selection.provider} currently lists no models at all, so the authorised model ${selection.model} is not available`,
     };
   }
-  const found = listed.some((entry) => entry?.[MODEL_INFO_FIELDS.provider] === selection.provider &&
+  const found = listed.find((entry) => entry?.[MODEL_INFO_FIELDS.provider] === selection.provider &&
     entry?.[MODEL_INFO_FIELDS.id] === selection.model);
   return found
-    ? { verified: true, code: '', reason: `the provider ${selection.provider} lists ${selection.model}` }
+    ? { verified: true, code: '', reason: `the provider ${selection.provider} lists ${selection.model}`, contextWindow: found.context?.contextWindow ?? found.contextWindow }
     : {
         verified: false,
         code: 'model_unavailable',

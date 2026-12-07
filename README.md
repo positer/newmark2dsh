@@ -1,5 +1,57 @@
 # Newmark2DSH
 
+## 0.3.99 NewMate
+
+### 桌宠短句和 pretoken 检查
+
+NewMate 顶栏每 6 秒轮换一句短问候或项目近况。桌宠双击仍打开 NewMate。陪伴开启、桌面空闲且没有前台任务时，NewMate 用一轮小预算推理从相关记忆更新短句。每次成功更新后间隔至少一小时，结果只显示在顶栏。
+
+在 `~/.Newmark/config/newmate-pretoken.json` 编辑 `checks`。每项写明唯一 `id`、共享 DSH 工具名 `tool` 和原样传给工具的 `arguments` 对象。例如：
+
+```json
+{
+  "checks": [
+    { "id": "workspace", "tool": "workspace_file_changes", "arguments": {} },
+    { "id": "short_count", "tool": "shortMemory_size", "arguments": {} }
+  ]
+}
+```
+
+工具可由用户插件注册。下一次 NewMate 启动采集、上下文刷新或首轮推理前会识别文件变更。空数组关闭该组检查，文件缺失沿用内置工作区检查。配置中的工具会自动执行，适合用来读取状态；模型只收到有界结果。配置错误会在本轮提示中显示，并停止执行该配置。
+
+用户聊天的通用工具来自当前 DSH 原生作用域。页面独立聊天使用共享目录，从 DSH 对话发起时使用原对话目录。PTC 对话保留 NewMate 限定工具，`run_code` 作为 DSH 传输入口。私有工具只随 NewMate 自己的一次调用进入 Agent API。上下文扫掠按宿主披露的模型总窗口 **80%** 触发，计入系统提示、工具声明及对话；模型未披露窗口时以 128k token 估算。
+
+### 通信工具族
+
+`~/.Newmark/config/newmate-communication.json` 的 `family` 固定为 `通信工具族`。默认提供 ClawBot 文本汇报和文件发送。模型主动外发前会判断消息是否值得发送，并显式调用该族工具。ClawBot 来信答复与到期待办仍走各自的回传流程。
+
+扩展时可将模型侧名称映射到用户插件注册的 DSH 发送工具。以下示例使用已经注册的 `work_channel_send`：
+
+```json
+{
+  "family": "通信工具族",
+  "tools": [
+    {
+      "name": "newmate_comm_work_report",
+      "tool": "work_channel_send",
+      "description": "发送已确认的工作进展",
+      "allowAutomatic": false,
+      "schema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "maxLength": 400 } },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "arguments": { "channel": "work" }
+    }
+  ]
+}
+```
+
+- `schema` 是模型输入的 JSON Schema，支持对象、数组、字符串、数值、整数和布尔值，以及必填、枚举和常用长度/范围限制。对象需显式设置 `additionalProperties: false`。
+- `arguments` 是配置者固定的后端参数。 `allowAutomatic` 默认关闭；开启后，主动轮仍遵守陪伴开关、静默和稍后提醒。内置 ClawBot 文本发给已绑定的用户，文件工具仅在受委托回合中提供。
+- 下一轮读取新工具配置，配置变动后旧回合的发送定义会拒绝。空 `tools` 数组可停用模型通信发送，文件缺失时使用内置 ClawBot 定义。通信目标不能通过 pretoken 检查调用。
+
 ## NewMate 长期记忆
 
 NewMate 按任务从 MemoryLab 的完整 Markdown 索引召回长期记忆。普通对话和定时委托最多预取 3 段、共 3,000 字符，并携带原文位置。后续可用 `memory_lab_query` 的 `rag` 模式继续检索。

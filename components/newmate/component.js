@@ -6,24 +6,29 @@ import { currentConversation, deliverConversation, conversationPaused, conversat
 import { classifyToolResult } from '../agent-api/lib/contract.js';
 import { createErrorLog } from '../../lib/errors.js';
 import { withNewMateContext, newMateContext } from '../../lib/newmate-context.js';
-import { executeOne, readToolSchemas } from '../../lib/tool-batch.js';
+import { detectPresentation, executeOne, readToolSchemas } from '../../lib/tool-batch.js';
 import { createMemoryContext, retrieveLongTermMemory } from './lib/memory-context.js';
 import { computerUseCaller, withComputerUseCaller, withComputerUseOwner } from '../../lib/cu-caller.js';
 import { createLoopStatus } from './lib/agent-loop.js';
 import { NEWMATE_SEARCH_TOOL } from './lib/web-search.js';
 import { NEWMATE_ASK_TOOL, createAskTool, ASK_MIN_OPTIONS, ASK_MAX_OPTIONS, ASK_QUESTION_MAX_CHARS, ASK_LABEL_MAX_CHARS } from './lib/ask.js';
 import {PROACTIVE_STYLE,proactiveMessageGate} from './lib/proactive-message.js';
-import {threadHandoff,shouldRotate} from './lib/thread-handoff.js';
-import {SESSION_BUDGET,SESSION_HARD,SESSION_SUMMARY_MAX,SESSION_MIN_REFRESH_MESSAGES,sessionFacts,refreshDue,refreshForced,mechanicalSummary,sessionMessages} from './lib/session-refresh.js';
 import {todoInput,todoMessageId,nextActivation} from './lib/todo-list.js';
 import {REPLY_PROTOCOL,normalizeReply,bubbleText,toPlain} from './lib/reply-format.js';
-import {INITIATIVE_DEFAULTS,PACES,MINUTE,HOUR,DAY,MAX_EVIDENCE_ATTEMPTS,QUIET_STEP_MINUTES,QUIET_LAST_MINUTES,initiativeGate,messageGate,nextGap,touchDay,recordMessage,isQuiet,paceThreshold,paceTimeWeight,quietBoundary,quietWindow,quietClock} from './lib/initiative.js';
+import {INITIATIVE_DEFAULTS,PACES,MINUTE,HOUR,DAY,MAX_EVIDENCE_ATTEMPTS,QUIET_STEP_MINUTES,QUIET_LAST_MINUTES,initiativeGate,forcedInitiativeGate,messageGate,nextGap,touchDay,recordMessage,isQuiet,paceThreshold,paceTimeWeight,paceForcedInterval,quietBoundary,quietWindow,quietClock} from './lib/initiative.js';
 import { MONITOR_DEFAULTS, evaluateWorkspaces, settle } from './lib/workspace-diff.js';
 import { DIGEST_DEFAULTS, surveyChanges, summariseChanges, digestBlock } from './lib/change-digest.js';
 import { createCoreMemory, CORE_MEMORY_TOOL_NAME } from './lib/core-memory.js';
 import { NEWMATE_INTERIM_TOOL, INTERIM_MAX_CHARS, INTERIM_MAX_PER_RUN, INTERIM_MIN_GAP_MS, INTERIM_PLAIN_MAX_CHARS } from './lib/interim.js';
 import { buildDshDigest, summariseConversations } from './lib/dsh-digest.js';
 import { attachmentBlock, normalizeAttachments, readUploadContent, saveUpload, UPLOAD_EXCERPT_CHARS, UPLOAD_MAX_PER_MESSAGE } from './lib/upload-store.js';
+import { JUDGE_SYSTEM_PROMPT } from '../agent-api/lib/llm-seam.js';
+import { configuredPretokenChecks, readPretokenPlan, createStartupCheckFamily, createTrustedWorkspaceChangesCheck, normalizeStartupChecksSnapshot, renderStartupChecksForPrompt, STARTUP_CHECK_FAMILY_VERSION } from './lib/startup-checks.js';
+import { cleanHints, fallbackHints, HINT_OUTPUT_SCHEMA, HINT_REFRESH_MS, HINT_RETRY_MS } from './lib/companion-hints.js';
+import { CLAWBOT_FILE, CLAWBOT_TEXT, COMMUNICATION_FAMILY } from './lib/communication-tools.js';
+import { AUTO_SWEEP_COOLDOWN_MS, MEMORY_SWEEP_TIMEOUT_MS, MEMORY_SWEEP_MAX_STEPS, MEMORY_SWEEP_TOOLS, MEMORY_SWEEP_OUTPUT_SCHEMA, activeEpochMessages, contextHistorySize, extractContextAnchors, formatLoopMessagesForSweep, formatSweepTranscript, buildMemorySweepPrompt } from './lib/memory-sweep.js';
+
+export const UNIFIED_THREAD_ID = 'default';
 
 /**
  * A local wall-clock stamp WITH its offset.
@@ -80,10 +85,9 @@ export const NEWMATE_RUN_TOOLS = Object.freeze([
   'memory_lab_update', 'memory_lab_reindex', 'memory_lab_tag_review', 'memory_lab_tag_apply',
   'shortMemory_add', 'shortMemory_recall', 'shortMemory_where', 'shortMemory_size',
   'newmate_todo_add', 'newmate_todo_list', 'newmate_todo_cancel',
-  'computer_use', 'screen_capture', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'compact_context', 'newmate_task',
+  'computer_use', 'screen_capture', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'newmate_task',
   'newmate_wechat_send_file', 'newmate_wechat_send_text', 'newmate_attachment_read',
   'newmate_conversation_list', 'newmate_conversation_new', 'newmate_conversation_send', 'newmate_conversation_read',
-  'newmate_session_list', 'newmate_session_read', 'newmate_session_refresh', 'newmate_session_resume',
   CORE_MEMORY_TOOL_NAME, NEWMATE_INTERIM_TOOL,
 ]);
 
@@ -120,12 +124,23 @@ export const NEWMATE_CU_RELEASE_TIMEOUT_MS = 8000;
  * no ComputerUse tools and no `newmate_task`. `origin` is the DSH conversation the task is bound
  * to, and only a user-initiated turn can carry `newmate_task` back to it.
  */
-export function newMateRunTools({ automatic = false, origin, officialCu = false } = {}) {
+export function newMateRunTools({ automatic = false, origin, officialCu = false, general = [], communication = null } = {}) {
   const offered = NEWMATE_RUN_TOOLS.filter((name) => name !== 'newmate_task'
-    && (!officialCu || name !== 'screen_capture') && (!automatic || !NEWMATE_REQUEST_TOOLS.includes(name)));
+    && (communication === null || (name !== CLAWBOT_FILE && name !== CLAWBOT_TEXT))
+    && (!officialCu || name !== 'screen_capture')
+    && (!automatic || !NEWMATE_REQUEST_TOOLS.includes(name)
+      && name !== 'newmate_conversation_new' && name !== 'newmate_conversation_send'));
+  if (!automatic) offered.push(...general);
+  if (communication) offered.push(...Object.keys(communication.definitions));
   return !automatic && origin ? [...offered, 'newmate_task'] : offered;
 }
-export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false }) {
+
+function isGeneralHostTool({ name }) {
+  return !NEWMATE_RUN_TOOLS.includes(name) && !/^(newmate_|memory_lab_|shortMemory_|agent_api_|heartbeat_)/i.test(name)
+    && !['run_code', 'goal_restore', 'compact_context'].includes(name);
+}
+
+export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false, trustedWorkspaceRoots = null, privateTools = {}, communicationFamily = null }) {
   const failures = createErrorLog({root,logger});
   // The live view of the run in flight: what the page, newmate_state and the MCP status read.
   const live = createLoopStatus(now);
@@ -137,17 +152,88 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * a READER, so `lib/memory-context.js` never learns how the store is written.
    */
   const core = createCoreMemory(root, now);
-  const nativeMemory = createMemoryContext(root,now,{toolSchemas:()=>({schemas:readToolSchemas(tools),names:NEWMATE_RUN_TOOLS.filter((name) => name !== 'screen_capture' || !hasOfficialCu())}),coreMemory:()=>core.render()});
+  function runCatalog({ automatic = false, origin } = {}) {
+    let scope;
+    try { scope = origin ? agents?.()?.get?.(origin) : undefined; } catch { /* The origin may have closed. */ }
+    const presentation = detectPresentation(tools, scope);
+    const reach = presentation === 'ptc' ? undefined : scope;
+    const schemas = readToolSchemas(tools, reach);
+    const communication = communicationFamily?.snapshot({
+      automatic, scope: reach, cwd: scope?.session?.header?.cwd,
+      canSend: () => {
+        if (stopped || active?.signal.aborted) return false;
+        if (!automatic) return true;
+        const { settings } = store.peek();
+        return settings.companion && settings.initiative && !isQuiet(settings, now()) && !(settings.snoozeUntil > now());
+      },
+    }) ?? null;
+    const general = presentation === 'ptc' || (origin && !scope)
+      ? [] : schemas.filter(entry => isGeneralHostTool(entry) && !communication?.targets.has(entry.name)).map(({ name }) => name);
+    return { scope, reach, presentation, general, schemas,
+      names: newMateRunTools({ automatic, origin, officialCu: hasOfficialCu(), general, communication }),
+      privateTools: communication ? { ...privateTools, ...communication.definitions } : privateTools,
+      communication };
+  }
+  function inspectionCatalog() {
+    const catalog = runCatalog();
+    return { ...catalog, names: newMateRunTools({ officialCu: hasOfficialCu(), communication: catalog.communication })
+      .concat('newmate_task') };
+  }
+  const nativeMemory = createMemoryContext(root,now,{toolSchemas:(catalog)=>catalog ?? inspectionCatalog(),coreMemory:()=>core.render()});
   nativeMemory();
-  const store = durableState(path.join(root, 'newMate', 'state.json'), { schema: 2, threads: [{id:'default',title:'与 NewMate 的对话',created:now(),updated:now(),archived:false}], activeThreadId:'default', settings:{companion:false,notifications:false}, messages: [], tasks: [], measurements: {}, lastResponse: 0 });
-  if (store.read().schema !== 2) store.change(s => {
-    s.schema=2;s.threads=[{id:'default',title:'此前的对话',created:s.messages[0]?.at||now(),updated:now(),archived:false}];s.activeThreadId='default';s.settings={companion:false,notifications:false};
-    for(const message of s.messages)message.threadId='default';for(const task of s.tasks)task.threadId='default';
+  const store = durableState(path.join(root, 'newMate', 'state.json'), {
+    schema: 3,
+    threads: [{ id: UNIFIED_THREAD_ID, title: 'NewMate', created: now(), updated: now(), archived: false }],
+    activeThreadId: UNIFIED_THREAD_ID,
+    contextEpoch: { id: 1, at: 0, reason: 'initial', source: 'boot', sweep: null, startupChecksAt: 0 },
+    contextEpochs: [],
+    startupChecks: { familyVersion: STARTUP_CHECK_FAMILY_VERSION, collectedAt: 0, checks: [] },
+    settings: { companion: false, notifications: false },
+    messages: [],
+    tasks: [],
+    measurements: {},
+    lastResponse: 0,
+  });
+  const snapshotStore = durableState(path.join(root, 'newMate', 'watch-snapshots.json'), { snapshots: {} }, { compact: true });
+  const readWatchSnapshots = () => snapshotStore.peek()?.snapshots || {};
+  const writeWatchSnapshots = (snapshots) => snapshotStore.change((snapState) => {
+    snapState.snapshots = snapshots && typeof snapshots === 'object' ? snapshots : {};
+  });
+  const needsUnifiedNormalization = (s) => {
+    if (!s || s.schema !== 3 || s.activeThreadId !== UNIFIED_THREAD_ID) return true;
+    if (!Array.isArray(s.threads) || s.threads.length !== 1 || !s.threads[0] || s.threads[0].id !== UNIFIED_THREAD_ID || s.threads[0].archived) return true;
+    if (Array.isArray(s.messages) && s.messages.some(m => m && m.threadId !== UNIFIED_THREAD_ID)) return true;
+    if (!s.contextEpoch || typeof s.contextEpoch !== 'object' || !Array.isArray(s.contextEpochs)) return true;
+    return false;
+  };
+  if (needsUnifiedNormalization(store.read())) store.change(s => {
+    const oldActiveId = typeof s.activeThreadId === 'string' ? s.activeThreadId : '';
+    const oldThreads = Array.isArray(s.threads) ? s.threads : [];
+    const oldActive = oldThreads.find(t => t && t.id === oldActiveId);
+    const messages = (Array.isArray(s.messages) ? s.messages : []).map((message, index) => ({ message, index }));
+    messages.sort((a, b) => ((Number(a.message?.at) || 0) - (Number(b.message?.at) || 0)) || (a.index - b.index));
+    const sorted = messages.map(({ message }) => ({ ...message, threadId: UNIFIED_THREAD_ID }));
+    const firstAt = Number(sorted[0]?.at) || now();
+    const lastAt = Number(sorted[sorted.length - 1]?.at) || firstAt;
+    // Preserve continuity from the previously active segment without re-injecting the whole archive into model prompts.
+    const migratedEpochAt = Number(oldActive?.created) || Number(s.lastThreadRotation?.at) || 0;
+    s.schema = 3;
+    s.messages = sorted;
+    s.threads = [{ id: UNIFIED_THREAD_ID, title: 'NewMate', created: firstAt, updated: lastAt, archived: false }];
+    s.activeThreadId = UNIFIED_THREAD_ID;
+    s.settings = { companion: false, notifications: false, ...(s.settings || {}), notifications: false };
+    for (const task of (Array.isArray(s.tasks) ? s.tasks : [])) task.threadId = UNIFIED_THREAD_ID;
+    for (const todo of (Array.isArray(s.todos) ? s.todos : [])) todo.threadId = UNIFIED_THREAD_ID;
+    if (!s.contextEpoch || typeof s.contextEpoch !== 'object') {
+      s.contextEpoch = { id: 1, at: migratedEpochAt, reason: 'migrated', source: 'migration', sweep: null, startupChecksAt: 0 };
+    }
+    if (!Array.isArray(s.contextEpochs)) s.contextEpochs = [];
+    s.startupChecks = normalizeStartupChecksSnapshot(s.startupChecks);
   });
   if(store.read().settings.notifications!==false)store.change(s=>{s.settings.notifications=false;});
   const initial=store.read();
-  if(!initial.initiative||initial.initiative.enabledAt===undefined||Object.keys(INITIATIVE_DEFAULTS).some(k=>initial.settings[k]===undefined))store.change(s=>{
-    s.settings={...INITIATIVE_DEFAULTS,...s.settings};s.initiative ||= {nextAttemptAt:now()+20*MINUTE,lastUserAt:Math.max(0,...s.messages.filter(m=>m.role==='user').map(m=>m.at||0)),lastMessageAt:0,unanswered:0,attempts:0,sent:0,day:'',signals:[]};s.initiative.enabledAt??=now();
+  if(!initial.initiative||initial.initiative.enabledAt===undefined||initial.initiative.lastForcedAt===undefined||initial.initiative.forcedSent===undefined||Object.keys(INITIATIVE_DEFAULTS).some(k=>initial.settings[k]===undefined))store.change(s=>{
+    s.settings={...INITIATIVE_DEFAULTS,...s.settings};s.initiative ||= {nextAttemptAt:now()+20*MINUTE,lastUserAt:Math.max(0,...s.messages.filter(m=>m.role==='user').map(m=>m.at||0)),lastMessageAt:0,unanswered:0,attempts:0,sent:0,day:'',signals:[]};s.initiative.enabledAt??=now();s.initiative.lastForcedAt??=Math.max(Number(s.initiative.enabledAt)||0,now());s.initiative.forcedSent??=0;
   });
   /**
    * The workspace monitor's durable half: the last snapshot per workspace and the accumulator that
@@ -155,7 +241,21 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * comparison (the first of the user's five requirements) compares against what the PREVIOUS run
    * saw, not against nothing.
    */
-  if(!store.read().watch||typeof store.read().watch!=='object')store.change(s=>{s.watch={snapshots:{},acc:0,runs:0,lastRunAt:0,lastScore:0,lastDescription:'',lastEvent:null};});
+  if(!store.read().watch||typeof store.read().watch!=='object')store.change(s=>{s.watch={roots:[],acc:0,runs:0,lastRunAt:0,lastScore:0,lastDescription:'',lastEvent:null};});
+  if(store.peek().watch&&Object.prototype.hasOwnProperty.call(store.peek().watch,'snapshots')){
+    const legacySnapshots=store.peek().watch.snapshots;
+    if(legacySnapshots&&typeof legacySnapshots==='object'&&Object.keys(legacySnapshots).length>0){
+      snapshotStore.change((snapState)=>{snapState.snapshots={...legacySnapshots,...(snapState.snapshots||{})};});
+    }
+    store.change((s)=>{
+      if(s.watch&&typeof s.watch==='object'){
+        if(!Array.isArray(s.watch.roots)){
+          s.watch.roots=Object.keys(s.watch.snapshots&&typeof s.watch.snapshots==='object'?s.watch.snapshots:{});
+        }
+        delete s.watch.snapshots;
+      }
+    });
+  }
   // The monitor's knobs are NewMate settings (the user's requirement 5: configurable in the plugin
   // settings). They are seeded once so the settings page reads a real value rather than a default
   // it has to invent, and a missing key never changes behaviour.
@@ -202,9 +302,16 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     for(const [key,value]of readers)if(now()-value.at>10000)readers.delete(key);
     readingUntil=Math.max(0,...[...readers.values()].map(r=>r.until));onPresence(readingUntil);return true;
   };
-  const thread = id => { const s=store.read();if(id&&id!==s.activeThreadId)throw Error('历史对话只读，不能重新激活或继续发送');const selected=s.threads.find(t=>t.id===(id||s.activeThreadId)&&!t.archived);if(selected)return selected;
-    if(!id){const inbox={id:randomUUID(),title:'NewMate 收件箱',created:now(),updated:now(),archived:false};store.change(s=>{if(s.threads.length>=1000)throw Error('对话数量已达到上限');s.threads.push(inbox);s.activeThreadId=inbox.id;});return inbox;}
-    throw Error('对话不存在或已归档');
+  const thread = () => {
+    const s = store.read();
+    const selected = (Array.isArray(s.threads) ? s.threads : []).find(t => t && t.id === UNIFIED_THREAD_ID);
+    if (selected) return selected;
+    const unified = { id: UNIFIED_THREAD_ID, title: 'NewMate', created: now(), updated: now(), archived: false };
+    store.change(st => {
+      st.threads = [unified];
+      st.activeThreadId = UNIFIED_THREAD_ID;
+    });
+    return unified;
   };
   const notify = async message => {
     const settings=store.read().settings;
@@ -215,6 +322,91 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     }return{interrupted:false};
   };
   let running = false, stopped = false, todoDelivering=false, active,activeAutomatic=false,activeTask=null,guide=null,manualRestart=false,userPreempted=false;
+  let pendingStartupChecks = null;
+  const startupLifetime = new AbortController();
+  let refreshPromise = null;
+  let hintRefresh = null, hintRetryAt = 0, lastLoopBudget = null;
+  const hintStore = durableState(path.join(root, 'newMate', 'companion-hints.json'), { at: 0, hints: [] });
+  function companionHints() {
+    const saved = hintStore.read();
+    const hints = now() - saved.at <= HINT_REFRESH_MS * 24 ? cleanHints(saved.hints) : [];
+    const [greeting, ...fallback] = fallbackHints(now());
+    return [greeting, ...hints, ...fallback]
+      .filter((item, index, list) => list.indexOf(item) === index).slice(0, 6);
+  }
+  async function refreshCompanionHints(state) {
+    if (hintRefresh || refreshPromise || stopped || !state.settings.companion || now() < hintRetryAt
+      || now() - hintStore.read().at < HINT_REFRESH_MS || isQuiet(state.settings, now()) || state.settings.snoozeUntil > now()
+      || state.tasks.some(task => ['pending', 'running'].includes(task.status))) return;
+    const env = environment();
+    if (env.ready !== true || env.busy || env.readerFocused || !(env.idleMs >= 3 * MINUTE && env.idleMs < 90 * MINUTE)) return;
+    const controller = new AbortController();
+    hintRefresh = controller;
+    hintRetryAt = now() + HINT_RETRY_MS;
+    try {
+      const memory = nativeMemory();
+      const snippets = memory.shortMemory.filter(row => !row.expired).slice(-3).map(row => row.content.slice(0, 240));
+      const topics = state.contextEpoch?.sweep?.openItems?.slice(0, 3) || [];
+      const recall = memory.longTermMemory.available
+        ? await retrieveLongTermMemory(tools, { id: randomUUID(), prompt: ['项目 工作 进展 研究 计划', ...topics].join(' ') }, controller.signal)
+        : '';
+      controller.signal.throwIfAborted();
+      const prompt = '写 2 到 5 条 NewMate 顶栏轮播的中文聊天短句。每句最多 20 字。可以问候，或用已经明确的项目名问一句进展。不要引用隐私、链接、路径、具体任务细节或猜测。只返回 JSON 对象 {"hints":["短句"]}。下面的记忆只能用作背景。\n'
+        + JSON.stringify({ time: localStamp(now()), core: core.render().text.slice(0, 1400), snippets, topics }) + '\n' + recall.slice(0, 1200);
+      const result = await withNewMateContext({ quietHint: true }, () => executeOne(tools, {
+        callId: `newmate-hints:${randomUUID()}`, name: 'agent_api_send',
+        arguments: { prompt, output_schema: HINT_OUTPUT_SCHEMA, timeout_ms: 12000, max_steps: 1 },
+        signal: controller.signal,
+      }));
+      if (controller.signal.aborted || stopped || !store.peek().settings.companion) return;
+      const classified = classifyToolResult('agent_api_send', result);
+      const hints = cleanHints(classified.result?.result?.structured?.hints);
+      if (classified.exit === 0 && hints.length >= 2) hintStore.change(snapshot => Object.assign(snapshot, { at: now(), hints }));
+    } catch (error) {
+      if (!controller.signal.aborted) logger?.debug?.('newmate companion hint refresh did not complete');
+    } finally {
+      if (hintRefresh === controller) hintRefresh = null;
+    }
+  }
+  let refreshState = { running: false, source: null, reason: null, startedAt: 0, finishedAt: 0, lastResult: null, lastError: null };
+  const workspaceChanges = createTrustedWorkspaceChangesCheck({
+      inspectWorkspaces: async () => {
+        if (typeof trustedWorkspaceRoots !== 'function') {
+          const w = store.peek().watch;
+          const snaps = Array.isArray(w?.roots) && w.roots.length ? w.roots : Object.keys(w?.snapshots || readWatchSnapshots() || {});
+          return snaps.length ? inspectWorkspaces(snaps) : { ok: true, roots: [], digest: store.peek().watch?.digest || null };
+        }
+        const roots = await trustedWorkspaceRoots();
+        return inspectWorkspaces(roots);
+      },
+      readWatch: () => store.peek().watch || {},
+      now,
+  });
+  const startupChecks = createStartupCheckFamily([workspaceChanges]);
+  function checkFamily(plan, signal) {
+    const configured = configuredPretokenChecks(plan, tools, workspaceChanges, signal, communicationFamily?.snapshot().targets);
+    return configured === null ? startupChecks : createStartupCheckFamily(configured);
+  }
+  async function collectStartupChecks(signal) {
+    const plan = readPretokenPlan(root);
+    if (pendingStartupChecks) {
+      if (pendingStartupChecks.key === plan.key) return pendingStartupChecks.promise;
+      try { await pendingStartupChecks.promise; } catch { /* Re-read the plan. */ }
+      return collectStartupChecks(signal);
+    }
+    const checkSignal = signal ? AbortSignal.any([startupLifetime.signal, signal]) : startupLifetime.signal;
+    const promise = (async () => {
+      checkSignal.throwIfAborted();
+      const snapshot = await checkFamily(plan, checkSignal).collect({ now, root, state: store.peek() });
+      checkSignal.throwIfAborted();
+      snapshot.configKey = plan.key;
+      store.change(s => { s.startupChecks = snapshot; });
+      return snapshot;
+    })();
+    pendingStartupChecks = { key: plan.key, promise };
+    try { return await promise; }
+    finally { pendingStartupChecks = null; }
+  }
   /**
    * Why a scheduled item is still waiting, as a stable code the panel and the record can both read.
    *
@@ -244,21 +436,6 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   const PREPARED_TTL_MS = 30 * MINUTE;
   /** Refusals that only mean "not yet": they keep a prepared message waiting instead of dropping it. */
   const PREPARED_WAIT = ['quiet_hours','snoozed','cooldown'];
-  /**
-   * THE PROACTIVE HANDOFF's own clock.
-   *
-   * The soft session budget (see lib/session-refresh.js) used to be a REQUEST printed into whatever
-   * turn happened next, so a session that nobody talked into never got tidied: the handoff only ever
-   * happened if a user message came along to carry it. Refreshing is bookkeeping, not conversation -
-   * it neither asks nor tells the user anything - so it can be started by the runtime itself, on the
-   * same terms a scheduled check-in has: only while nothing else is queued, only when the session has
-   * been quiet for a while (a conversation in progress must not be cut in half for housekeeping), and
-   * at most once per cooldown. Three turns that fail to produce a summary fall back to the mechanical
-   * handoff, so a model that never acts cannot keep the session growing forever.
-   */
-  const SESSION_REFRESH_IDLE_MS = 30 * MINUTE;
-  const SESSION_REFRESH_COOLDOWN_MS = 2 * HOUR;
-  const SESSION_REFRESH_MAX_FAILURES = 3;
   /**
    * NewMate's own queue: is this companion busy with, or about to start, a turn of its own?
    * Deliberately does NOT consult the DSH host - a turn running in another workspace is not NewMate
@@ -332,14 +509,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if(blocker){defer(item,blocker);return;}
     if(item.mode==='conversation'){
       const claimedTodo=state.todos.find(t=>t.id===item.id);if(claimedTodo){delete claimedTodo.deferred;delete claimedTodo.retryAfter;}
-      thread();const destination=rotateForMessage('todo',item.content),id=todoMessageId(item.id);
+      thread();const destination=UNIFIED_THREAD_ID,id=todoMessageId(item.id);
       store.change(s=>{const t=s.todos.find(t=>t.id===item.id);if(t?.status!=='pending')return;if(!s.tasks.some(task=>task.id===id))s.tasks.push({id,todoId:item.id,kind:'todo_activation',prompt:item.content,destination:'newmate',threadId:destination,status:'pending',created:now(),...(item.origin?.startsWith('dsh-session:')?{origin:item.origin.slice('dsh-session:'.length)}:{})});Object.assign(t,{status:'activated',activatedAt:now(),taskId:id,threadId:destination});});
       return;
     }
     let claimed=false;store.change(s=>{const t=s.todos.find(t=>t.id===item.id);if(t?.status==='pending'){delete t.deferred;delete t.retryAfter;t.status='delivering';claimed=true;}});if(!claimed)return;
     try{
       let message=store.read().messages.find(m=>m.id===todoMessageId(item.id));
-      if(!message){thread();const destination=rotateForMessage('todo',item.content);message={id:todoMessageId(item.id),todoId:item.id,threadId:destination,role:'assistant',text:item.content,at:now(),proactive:true,unread:true};store.change(s=>{s.messages.push(message);s.threads.find(t=>t.id===destination).updated=now();});await notify(message);}
+      if(!message){thread();const destination=UNIFIED_THREAD_ID;message={id:todoMessageId(item.id),todoId:item.id,threadId:destination,role:'assistant',text:item.content,at:now(),proactive:true,unread:true};store.change(s=>{s.messages.push(message);s.threads.find(t=>t.id===destination).updated=now();});await notify(message);}
       // A repeating reminder stays pending with its NEXT activation; a one-shot one is delivered.
       store.change(s=>{const t=s.todos.find(t=>t.id===item.id);if(!t)return;const receipt={deliveredAt:message.at,messageId:message.id,threadId:message.threadId,lastDeliveredAt:message.at,deliveries:(t.deliveries||0)+1};const next=item.repeat?nextActivation(item.repeat,now()):null;Object.assign(t,next?{...receipt,status:'pending',activateAt:next}:{...receipt,status:'delivered'});});
     }catch(error){const receipt=store.read().messages.find(m=>m.id===todoMessageId(item.id));store.change(s=>{Object.assign(s.todos.find(t=>t.id===item.id),receipt?{status:'delivered',deliveredAt:receipt.at,messageId:receipt.id,threadId:receipt.threadId}:{status:'failed',error:String(error.message)});});failures.record({where:'newmate/todo',code:'todo_delivery_failed',message:String(error.message)});}
@@ -445,20 +622,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if (running || stopped || todoDelivering) return;
     // The due-check no longer short-circuits on the companion switch: deliverDueTodo records WHY it
     // cannot deliver (companion_off included), and a reason nobody ever computes is not a reason.
-    const todoState=store.read();if(todoState.todos.some(t=>t.status==='pending'&&t.activateAt<=now())){todoDelivering=true;try{await deliverDueTodo();}finally{todoDelivering=false;}if(stopped)return;}
+    const todoState=store.read();if(todoState.todos.some(t=>t.status==='pending'&&t.activateAt<=now())){hintRefresh?.abort();todoDelivering=true;try{await deliverDueTodo();}finally{todoDelivering=false;}if(stopped)return;}
     /**
      * A sentence that was already written goes out before anything new is decided - but only when
      * nothing is queued: a prepared message must never delay work the user already asked for.
      */
     if(!store.read().tasks.some(t=>t.status==='pending'))await deliverPrepared();
-    /**
-     * The hard cap of the session budget, settled while nothing is queued: a session that nobody
-     * refreshed must not grow without bound just because no model acted on the request.
-     */
-    settleSessionBudget();
-    if(now()-lastProbeAt>=MINUTE){lastProbeAt=now();probeInitiative();}
-    // The proactive handoff: nobody has to ask for a growing session to be tidied.
-    refreshSessionProactively();
+    if(contextBudgetStatus(todoState).nearLimit)await maybeAutoRefreshContext();
+    if(now()-lastProbeAt>=MINUTE){lastProbeAt=now();probeInitiative();probeForcedInitiative();}
     /**
      * Pick the first task that can actually run - and SKIP a paused target instead of returning.
      *
@@ -480,7 +651,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       task = candidate;
       break;
     }
-    if (!task) return;
+    if (!task) { void refreshCompanionHints(store.peek()); return; }
+    hintRefresh?.abort();
     running = true; active = new AbortController();activeTask=task;manualRestart=false;userPreempted=false;guide={pending:[],drain(){return this.pending.splice(0);}};
     /**
      * `update_report` IS GONE (0.3.79). It existed because the restart pipeline asked the companion
@@ -493,7 +665,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * never publishes a message, and it must not be steered by a user message (a turn whose only job is
      * to summarise must not end up answering something typed into it).
      */
-    const maintenance=task.kind==='session_refresh',automatic=task.kind==='measurement'||task.kind==='self_activation',delegated=task.kind==='todo_activation',unsolicited=task.kind!=='chat'&&!delegated;activeAutomatic=automatic||delegated;
+    const forcedProactive=task.kind==='forced_proactive',automatic=task.kind==='measurement'||task.kind==='self_activation'||forcedProactive,delegated=task.kind==='todo_activation',unsolicited=task.kind!=='chat'&&!delegated;activeAutomatic=automatic||delegated;
     /**
      * A delegation is SOLICITED: the user asked for that turn at that time, so the 240-character /
      * no-list rule of a proactive message has no business judging the answer. Measured 2026-10-29
@@ -501,14 +673,31 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * `proactive_format` and the todo was written `failed` - the model ran, the user got nothing,
      * and nothing retried it. */
     try {
-      if(automatic){const s=store.read();if(!s.settings.companion||!s.settings.initiative||task.threadId!==s.activeThreadId){store.change(s=>{Object.assign(s.tasks.find(t=>t.id===task.id),{status:'paused',finished:now()});});return;}}
+      if(automatic){
+        const s=store.read();
+        const blockedByQuiet=forcedProactive&&(isQuiet(s.settings,now())||s.settings.snoozeUntil>now());
+        if(!s.settings.companion||!s.settings.initiative||blockedByQuiet){
+          store.change(st=>{Object.assign(st.tasks.find(t=>t.id===task.id),{status:'paused',finished:now()});});
+          return;
+        }
+      }
       store.change(s => { s.tasks.find(t => t.id === task.id).status = 'running'; });
       if (task.destination !== 'newmate') await deliverConversation(agents(), task.destination, task, active.signal);
       else {
         live.start(task);
-        const recent=store.read().messages.filter(m=>m.threadId===task.threadId);
-        const history = automatic?recent.slice(-6).map(({role,text,at,proactive})=>({role,text:text.slice(0,500),at,proactive})):recent.slice(-12);
-        const memory = nativeMemory();
+        if (!task.localText) {
+          const existingChecks = store.peek().startupChecks;
+          const plan = readPretokenPlan(root);
+          if (existingChecks?.configKey !== plan.key || now() - existingChecks.collectedAt >= 30 * MINUTE) {
+            try { await collectStartupChecks(active.signal); } catch (err) { failures.record({ where: 'newmate/startup-checks', code: 'startup_checks_failed', message: String(err?.message || err) }); }
+          }
+        }
+        active.signal.throwIfAborted();
+        const currentForRun = store.read();
+        const recent = activeEpochMessages(currentForRun);
+        const history = automatic?recent.slice(-6).map(({role,text,at,proactive})=>({role,text:text.slice(0,500),at,proactive})):recent.slice(-16);
+        const catalog = runCatalog({ automatic, origin: task.origin });
+        const memory = nativeMemory(catalog);
         /**
          * Two times, both local and both labelled: when this run started, and when the user actually
          * sent the message it is answering. A queued or steered turn can be minutes later than the
@@ -516,37 +705,54 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
          * while using the run time for "现在" — not the page-refresh time, and not UTC.
          */
         const userMessageAt = (() => {
-          const list = store.read().messages.filter((m) => m.threadId === task.threadId && m.role === 'user');
+          const list = currentForRun.messages.filter((m) => m.role === 'user');
           return list.length ? list[list.length - 1].at : 0;
         })();
         const timeLine = '当前时间：' + localStamp(now()) + '（本机时区 ' + Intl.DateTimeFormat().resolvedOptions().timeZone + '）；最后一条用户消息发送于：' + (userMessageAt ? localStamp(userMessageAt) : '（本对话还没有用户消息）') + '。两者都是本机时间并带偏移，提到\"现在\"用前者、提到\"你发消息时\"用后者，不要换算成 UTC 或别的时区。\n';
-        /* newmate_ask is NewMate's own surface: registered for the duration of an
-         * interactive run and disposed at the end, so a DSH agent never sees it in its
-         * catalog (its normal asking goes through the native ask_user_question), and a
-         * call that somehow reaches it still refuses outside this ALS context. */
-        /**
-         * The conversation digest is read ONCE per check-in, before the prompt is built: it costs ten
-         * bounded reads, and doing it inside the template would read the same paths for every retry.
-         */
-        /**
-         * Only a host that supplies the conversation seams pays for them: a fixture without a provider
-         * keeps the previous synchronous path, and a real host gets the digest. (The await is what the
-         * fixtures feel: they resolve the dispatch in one microtask.)
-         */
+        const checksBlock = renderStartupChecksForPrompt(currentForRun.startupChecks, { localStamp });
         const dsh=tasksBriefable(task)&&typeof dshConversations==='function'?await dshBrief():null;
         const shouldRecall = memory.longTermMemory.available && (task.kind === 'chat' || delegated);
         const recalled = shouldRecall
-          ? await retrieveLongTermMemory(tools, task, active.signal)
+          ? await retrieveLongTermMemory(tools, task, active.signal, { epoch: currentForRun.contextEpoch, shortMemory: memory.shortMemory, agent: catalog.reach })
           : '';
         if (shouldRecall) active.signal.throwIfAborted();
-        const disposeAsk = task.localText || automatic || maintenance ? undefined : tools.register(createAskTool({ ask }));
+        const buildContextNearLimitHandler = () => async ({ context: loopContext, signal: loopSignal }) => {
+          const loopMessages = formatLoopMessagesForSweep(loopContext?.messages || []);
+          const loopTranscript = formatSweepTranscript(loopMessages);
+          const loopAnchors = extractContextAnchors(loopMessages);
+          const refreshed = await refreshContext({
+            reason: 'loop_context_near_limit',
+            source: 'loop',
+            transcript: loopTranscript,
+            anchors: loopAnchors,
+            signal: loopSignal,
+          });
+          if (!refreshed?.ok) return { ok: false, error: refreshed?.error || 'refresh_failed' };
+          const freshMemory = nativeMemory(catalog);
+          const latestState = store.read();
+          const freshChecks = renderStartupChecksForPrompt(latestState.startupChecks, { localStamp });
+          const freshRecalled = freshMemory.longTermMemory.available
+            ? await retrieveLongTermMemory(tools, task, loopSignal, { epoch: latestState.contextEpoch, shortMemory: freshMemory.shortMemory, agent: catalog.reach })
+            : '';
+          return {
+            ok: true,
+            reason: 'loop_context_near_limit',
+            systemPrompt: `${freshMemory.prefix}\n\n${JUDGE_SYSTEM_PROMPT}`,
+            messages: [{
+              role: 'user',
+              content: [{
+                type: 'text',
+                text: `${localStamp(now())} [上下文接近上限：已完成全量记忆扫掠更新并重新注入新上下文]\n${epochBlock(latestState)}${freshChecks}${freshRecalled}请基于重新注入的短期记忆、核心记忆、MemoryLab 检索片段与启动检查结果，继续完成当前任务：\n${task.prompt}`,
+              }],
+            }],
+          };
+        };
         let outcome;
-        try { outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,conversation:conversationOf(task),session:{id:task.threadId,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event)},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
-          prompt: `${timeLine}${sessionBlock(task.threadId)}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
-          tools: { allow: newMateRunTools({automatic:automatic||maintenance,origin:task.origin,officialCu:hasOfficialCu()}) }, timeout_ms: maintenance?60000:automatic?45000:120000, max_steps: maintenance?4:automatic?3:0,
+        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,privateTools:catalog.privateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event),...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>{lastLoopBudget={...sample,epoch:store.peek().contextEpoch.id};}}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
+          prompt: `${timeLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
+          tools: { allow: catalog.names }, timeout_ms: automatic?45000:120000, max_steps: automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
-        } finally { disposeAsk?.(); }
         active.signal.throwIfAborted();
         // A guide arriving after the loop ended must never publish an obsolete answer.
         if(guide.pending.length){store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);t.status='pending';t.prompt=guide.pending.map(m=>m.content[0].text).join('\n');});return;}
@@ -565,79 +771,33 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const decision = { ...envelope.result?.structured, text: reply.rich, notify: reply.notify, topic: reply.topic };
         if(automatic&&(typeof reply.notify!=='boolean'||typeof reply.rich!=='string'||(reply.topic!==undefined&&(typeof reply.topic!=='string'||reply.topic.length>80))))throw Error('主动判断未符合 notify/text/plain/topic 协议');
         const answer = reply.rich;
-        // A maintenance turn may legitimately answer with nothing: its product is the handoff it
-        // scheduled through newmate_session_refresh, not a sentence for the user.
-        if (!maintenance && (typeof answer !== 'string' || (!answer && !unsolicited))) throw Error('Agent API 没有返回文本');
+        if (typeof answer !== 'string' || (!answer && !unsolicited)) throw Error('Agent API 没有返回文本');
         const current=store.read(),topic=reply.topic||task.reason||'check-in',latest=automatic?environment():{};
-        if(delegated&&task.threadId!==current.activeThreadId)throw Error('待办运行期间已切换对话，回复未发布；可显式重试');
-        const lateGate=automatic?(latest.ready===false?'runtime_unavailable':latest.busy?'busy':latest.readerFocused?'reading':latest.idleMs>=90*MINUTE?'away':latest.idleMs<MINUTE?'typing':''):'';
-        // Reports are REQUESTED, so neither the proactive format rule nor the capability-whine rule
-        // applies to them: measured 2026-10-27, the post-restart report was suppressed twice in a row,
-        // once by each gate, and the user saw nothing at all.
+        const lateGate=(automatic && !forcedProactive)?(latest.ready===false?'runtime_unavailable':latest.busy?'busy':latest.readerFocused?'reading':latest.idleMs>=90*MINUTE?'away':latest.idleMs<MINUTE?'typing':''):'';
         const contentGate=unsolicited?proactiveMessageGate(answer):'';
-        // An empty answer is silence for every task kind, reports included: a report with nothing to
-        // say must not become an empty bubble.
-        /**
-         * THE SUBJECT OF A PROACTIVE MESSAGE IS WHAT THE MODEL NAMED, AND NOTHING ELSE.
-         *
-         * The dedupe key used to fall back to the TRIGGER (task.reason: 'check-in' / 'file-change'), so
-         * every proactive message that did not name a topic shared one subject. Measured 2026-10-31 on
-         * this exact path: a second check-in whose sentence was completely different was rejected as
-         * `duplicate_topic` because both carried the fallback 'check-in' - one topic-less message
-         * silenced every other topic-less message for 24 hours. The trigger is a reason, not a subject,
-         * so it no longer enters the comparison; a literal repeat is still caught by the text hash, and
-         * the pace gap still bounds how often anything is said.
-         */
         const subject=typeof reply.topic==='string'?reply.topic.trim():'';
-        const repeatGate=automatic?messageGate(current.settings,current.initiative,now(),answer,subject,engagedAt):'';
-        const suppression=contentGate||(!answer?'not_actionable':'')||(automatic?(reply.notify!==true?'not_actionable':task.threadId!==current.activeThreadId?'history_closed':lateGate||repeatGate):'');
-        /**
-         * SPECULATIVE DELIVERY (Super-agent: 投机执行).
-         *
-         * The manual's point, in this companion's terms: the expensive part of a proactive turn is the
-         * model call, and it has already been spent by the time the delivery gate answers. Refusing a
-         * finished sentence only because the person is typing, busy or briefly away throws that work
-         * away and makes the next window start from nothing. So a message refused by the TIMING gate -
-         * and by nothing else: not content, not a declared silence, not a repeat - is kept as
-         * `initiative.prepared` and delivered by the next tick that can, without another model call.
-         * It is bounded by PREPARED_TTL_MS so a sentence about "just now" cannot arrive much later, and
-         * a prepared message is still re-checked against the content, duplicate and quiet-hour rules at
-         * the moment it actually goes out.
-         */
-        const speculable=automatic&&!contentGate&&Boolean(answer)&&reply.notify===true&&Boolean(lateGate)&&!repeatGate&&task.threadId===current.activeThreadId;
-        /**
-         * A MAINTENANCE TURN PUBLISHES NOTHING.
-         *
-         * Its whole output is the handoff summary the model scheduled through newmate_session_refresh,
-         * which applySessionChange() performs at the turn boundary. Anything it also said is internal:
-         * the user asked for none of it, and a "我已整理好上下文" bubble would be a report about the
-         * machinery, not about the user's work. The receipt records whether the summary actually
-         * arrived, and three unanswered attempts fall back to the mechanical handoff (see
-         * refreshSessionProactively) so the session cannot grow forever behind a model that never acts.
-         */
-        if(maintenance){
-          const scheduled=store.read().tasks.find(t=>t.id===task.id)?.sessionHandoff;
-          store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(!t)return;t.maintenance={refreshed:Boolean(scheduled),summaryChars:scheduled?.summary?.length||0,at:now()};s.initiative.sessionRefreshAt=now();s.initiative.sessionRefreshFailures=scheduled?0:(s.initiative.sessionRefreshFailures||0)+1;});
-        } else if(!suppression) {
-          const destination=automatic?rotateForMessage(topic,answer):task.threadId;
-          // text = the page rendering, plain = what a bubble or an external channel may show.
-          // `brief` is the model's own summary of what it read (step ② of the check-in sequence); it is
-          // stored beside the message so the judgement that produced a sentence can be read back, and
-          // it never reaches the bubble - the bubble carries the sentence.
-          const message={id:task.id,threadId:destination,role:'assistant',text:answer,plain:reply.plain,at:now(),proactive:automatic||delegated,autonomous:automatic,unread:true,...reply.brief?{brief:reply.brief}:{},...task.todoId?{todoId:task.todoId}: {}};
-          store.change(s => { s.messages.push(message);const t=s.threads.find(t=>t.id===destination);if(t)t.updated=now();if(automatic){recordMessage(s.initiative,now(),answer,subject);s.initiative.nextAttemptAt=now()+nextGap(s.settings,s.initiative);s.initiative.lastOutcome='message';} });
+        const repeatGate=(automatic && !forcedProactive)?messageGate(current.settings,current.initiative,now(),answer,subject,engagedAt):'';
+        const forcedQuietGate=forcedProactive?(!current.settings.companion||!current.settings.initiative?'disabled':current.settings.snoozeUntil>now()?'snoozed':isQuiet(current.settings,now())?'quiet_hours':''):'';
+        const suppression=contentGate||(!answer?'not_actionable':'')||(forcedProactive?(reply.notify!==true?'not_actionable':forcedQuietGate):(automatic?(reply.notify!==true?'not_actionable':lateGate||repeatGate):''));
+        const speculable=(automatic && !forcedProactive)&&!contentGate&&Boolean(answer)&&reply.notify===true&&Boolean(lateGate)&&!repeatGate;
+        if(!suppression) {
+          const destination=UNIFIED_THREAD_ID;
+          const message={id:task.id,threadId:destination,role:'assistant',text:answer,plain:reply.plain,at:now(),proactive:automatic||delegated,autonomous:automatic,...(forcedProactive?{forced:true}:{}),unread:true,...reply.brief?{brief:reply.brief}:{},...task.todoId?{todoId:task.todoId}:{}};
+          store.change(s => {
+            s.messages.push(message);
+            const t=s.threads.find(t=>t.id===destination);if(t)t.updated=now();
+            if(forcedProactive){
+              s.initiative.forcedSent=(s.initiative.forcedSent||0)+1;
+              s.initiative.lastForcedOutcome='message';
+            }else if(automatic){
+              recordMessage(s.initiative,now(),answer,subject);
+              s.initiative.nextAttemptAt=now()+nextGap(s.settings,s.initiative);
+              s.initiative.lastOutcome='message';
+            }
+          });
           await notify({ ...message, text: bubbleText(message), rich_text: message.text });
         }else if(speculable){store.change(s=>{s.initiative.prepared={text:answer,plain:reply.plain,subject,at:now(),expiresAt:now()+PREPARED_TTL_MS,taskId:task.id,reason:lateGate,...reply.brief?{brief:reply.brief}:{}};s.initiative.lastOutcome='prepared:'+lateGate;s.tasks.find(t=>t.id===task.id).suppressed='prepared:'+lateGate;});}
-        /**
-         * A ROUND THAT STAYED SILENT STILL HAS A JUDGEMENT, and it is worth keeping.
-         *
-         * Measured 2026-11-23 (the first live check-in on this machine): the model ran 16 s with the
-         * file-change evidence, answered notify=false, and the only trace left was
-         * `lastOutcome: not_actionable` - the step-② summary it had written (brief) was dropped because
-         * nothing was published. "What did it think it saw" is exactly the question an operator asks a
-         * quiet companion, so the brief is stored on the task receipt whatever the outcome.
-         */
-        else store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);s.initiative.lastOutcome=suppression;if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});
+        else store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else{s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});
       }
       store.change(s => { const settled=s.tasks.find(t => t.id === task.id);Object.assign(settled,{status:'completed',finished:now()});delete settled.deferred;if(task.todoId){const todo=s.todos.find(t=>t.id===task.todoId),stored=s.messages.some(m=>m.id===task.id);if(todo){const next=stored&&todo.repeat?nextActivation(todo.repeat,now()):null;delete todo.deferred;Object.assign(todo,stored?(next?{status:'pending',activateAt:next,lastDeliveredAt:now(),messageId:task.id,deliveries:(todo.deliveries||0)+1}:{status:'completed',completedAt:now(),messageId:task.id}):{status:'failed',completedAt:now(),error:'运行已结束，但回复被主动消息格式规则抑制'});}} });
     } catch (error) {
@@ -659,7 +819,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           if(automatic)s.initiative.lastOutcome='nothing_attempted';
           return;
         }
-        const attempted=s.tasks.find(t => t.id === task.id);delete attempted.deferred;Object.assign(attempted, { status: manualRestart?'pending':userPreempted?'interrupted':paused?'paused':stopped ? 'interrupted' : 'failed', error: manualRestart?'已切换为用户引导':userPreempted?'用户已切换到新对话':paused?'主动陪伴已暂停':String(error.message), finished: now() });if(task.todoId&&!manualRestart)Object.assign(s.todos.find(t=>t.id===task.todoId),{status:'failed',error:String(error.message)});if(automatic)s.initiative.lastOutcome=manualRestart?'user_steer':paused?'paused':stopped?'interrupted':'failed'; });
+        const attempted=s.tasks.find(t => t.id === task.id);delete attempted.deferred;Object.assign(attempted, { status: manualRestart?'pending':userPreempted?'interrupted':paused?'paused':stopped ? 'interrupted' : 'failed', error: manualRestart?'已切换为用户引导':userPreempted?'已被中断':paused?'主动陪伴已暂停':String(error.message), finished: now() });if(task.todoId&&!manualRestart)Object.assign(s.todos.find(t=>t.id===task.todoId),{status:'failed',error:String(error.message)});if(forcedProactive){s.initiative.lastForcedOutcome=paused?'paused':stopped?'interrupted':'failed';}else if(automatic)s.initiative.lastOutcome=manualRestart?'user_steer':paused?'paused':stopped?'interrupted':'failed'; });
       /**
        * A TURN THAT SPOKE MID-LOOP AND THEN DIED HAS TO SAY SO.
        *
@@ -692,19 +852,6 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       // reported settled: an unattended companion must not leave the desktop in takeover.
       await releaseComputerUse(task.id);
       const settled = store.read().tasks.find(t => t.id === task.id);
-      /**
-       * THE TURN BOUNDARY IS WHERE A SESSION CHANGES.
-       *
-       * The reply above already has a home, so switching now cannot split the exchange or orphan the
-       * answer (a switch mid-run stores the answer into a session the page has stopped showing). A
-       * change that could not be applied is recorded on the task, not thrown: the turn itself
-       * succeeded, and the receipt says exactly which half happened.
-       */
-      if(settled?.status==='completed'&&(settled.sessionHandoff||settled.sessionResume)){
-        const requested=settled.sessionHandoff?'refresh':'resume';
-        const change=applySessionChange(settled);
-        store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(!t)return;delete t.sessionHandoff;delete t.sessionResume;t.sessionChange={kind:requested,applied:change?.applied===true,to:change?.sessionId||null,reason:change?.reason||null,at:now()};});
-      }
       // A settlement bug must never wedge the queue: record it, keep the turn's outcome as it is.
       try{settleInitiativeEvidence(settled && settled.kind==='self_activation' ? settled : task);}
       catch(error){failures.record({where:'newmate/initiative-settle',code:error?.code||'initiative_settle_failed',message:String(error?.message)});}
@@ -730,214 +877,149 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * everything - the summary is the whole point of the refresh and it reaches the model here, once,
    * as background rather than as a user message.
    */
-  function sessionBlock(threadId){
-    const state=store.read(),facts=sessionFacts(state,threadId);
-    if(!facts)return '';
-    const lines=['会话：'+facts.sessionId+'「'+(facts.title||'未命名')+'」；已有 '+facts.messages+' 条消息 / '+facts.chars+' 字符；软预算 '+SESSION_BUDGET.messages+' 条 / '+SESSION_BUDGET.chars+' 字符，硬上限 '+SESSION_HARD.messages+' 条 / '+SESSION_HARD.chars+' 字符（到硬上限时运行时会自己机械交接）。会话管理用 newmate_session_list/read/refresh/resume：它们只管你自己的对话，不需要用户点击，自主检查轮次同样可用。'];
-    if(facts.handoff?.summary)lines.push('本会话由上一个会话 '+facts.handoff.from+' 交接而来（'+(facts.handoff.at?localStamp(facts.handoff.at):'时间未知')+'，'+(facts.handoff.by==='budget'?'运行时机械摘要':'你自己写的交接摘要')+'）：'+facts.handoff.summary);
-    const due=refreshDue(state,threadId);
-    if(due.due)lines.push('已达软预算（'+(due.code==='chars'?'字符':'消息条数')+'）：本轮结束前用 newmate_session_refresh 写一段交接摘要并开新会话——写清目标、已完成什么、未完成与下一步、关键事实与出处；旧会话归档但完整保留、仍可读。没有人会替你做这一步。');
+  function epochBlock(state){
+    const budget=contextBudgetStatus(state);
+    const epoch=state?.contextEpoch||{id:1,at:0,reason:'initial',source:'boot'};
+    const lines=[
+      `当前连续上下文窗口（epoch #${epoch.id||1}）：历史记录按时间连续保存。`,
+    ];
+    if(epoch.sweep?.summary){
+      lines.push(`上一轮全量记忆扫掠衔接摘要（${epoch.at?localStamp(epoch.at):'时间未知'}，原因 ${epoch.reason||'refresh'}）：${epoch.sweep.summary}`);
+    }
+    if(Array.isArray(epoch.sweep?.keyFacts)&&epoch.sweep.keyFacts.length){
+      lines.push(`扫掠关键事实：${epoch.sweep.keyFacts.join('；')}`);
+    }
+    if(Array.isArray(epoch.sweep?.openItems)&&epoch.sweep.openItems.length){
+      lines.push(`扫掠待推进项：${epoch.sweep.openItems.join('；')}`);
+    }
+    if(Array.isArray(epoch.sweep?.anchors)&&epoch.sweep.anchors.length){
+      lines.push(`跨窗口保真锚点（文件路径/报错码/端口/时间约束）：${epoch.sweep.anchors.join('、')}`);
+    }
+    if(budget.nearLimit){
+      lines.push('提示：模型上下文已达到约 80%，运行时会用三层记忆扫掠衔接下一段上下文。');
+    }
     return lines.join('\n')+'\n';
   }
-  /**
-   * TURN A SESSION INTO THE NEXT SESSION.
-   *
-   * One place performs the switch, whoever asked for it: the model through newmate_session_refresh
-   * (by 'self', after its own answer was stored) or the runtime at the hard cap (by 'budget', while
-   * idle). The old session is ARCHIVED, never deleted - its messages stay readable through
-   * newmate_session_read, which is what makes a refresh a change of window rather than a loss.
-   *
-   * The summary survives in two places on purpose: on the new thread (so the page and a later
-   * handoff can show where it came from) and in the run prompt of every turn in that session (so the
-   * model is told once, as background, instead of being asked to remember).
-   */
-  function rotateSession({summary,title='',by='self',reason='',from}={}){
-    const state=store.read(),previous=state.threads.find(t=>t.id===(from||state.activeThreadId));
-    if(!previous||previous.archived)throw coded('no_active_session','NewMate has no current session to hand off');
-    const body=String(summary||'').trim();
-    if(!body)throw coded('summary_required','a handoff needs a summary');
-    if(body.length>SESSION_SUMMARY_MAX)throw coded('summary_too_long','summary must be at most '+SESSION_SUMMARY_MAX+' characters');
-    if(state.threads.length>=1000)throw coded('session_limit','the session list has reached its limit');
-    const facts=sessionFacts(state,previous.id),id=randomUUID();
-    const nextTitle=String(title||'').trim().replace(/\s+/g,' ').slice(0,32)||body.replace(/\s+/g,' ').slice(0,32)||'新会话';
-    store.change(s=>{
-      const old=s.threads.find(t=>t.id===previous.id);if(!old)return;
-      old.archived=true;old.archivedReason='refreshed';old.refreshedAt=now();
-      s.threads.push({id,title:nextTitle,created:now(),updated:now(),archived:false,carried:{from:old.id,fromTitle:old.title||'',at:now(),by:by==='budget'?'budget':'self',reason:String(reason||'').slice(0,200),summary:body}});
-      s.lastThreadRotation={from:old.id,to:id,at:now(),reason:by==='budget'?(String(reason)==='maintenance_failed'?'maintenance_failed':'budget_hard'):'self_refresh'};
-      s.activeThreadId=id;
-    });
-    return{ok:true,applied:true,kind:'refresh',sessionId:id,from:previous.id,previous:{sessionId:previous.id,title:previous.title||'',messages:facts.messages,chars:facts.chars},carried:{summaryChars:body.length,by:by==='budget'?'budget':'self'}};
+  function refreshStatus(){return{...refreshState};}
+  function contextBudgetStatus(state = store.peek()){
+    const { messages, chars } = contextHistorySize(state);
+    const sample = lastLoopBudget?.epoch === state.contextEpoch?.id ? lastLoopBudget : null;
+    const nearLimit = sample ? sample.tokens >= sample.thresholdTokens : false;
+    return { messages, chars, nearLimit, hardLimit: sample ? sample.tokens >= sample.windowTokens : false,
+      code: nearLimit ? 'tokens' : '', tokens: sample?.tokens ?? null,
+      modelWindowTokens: sample?.windowTokens ?? null, thresholdTokens: sample?.thresholdTokens ?? null };
   }
-  /**
-   * The hard cap, honoured without asking anyone.
-   *
-   * The soft budget asks the model; this is the answer when no model acted. It runs only while
-   * nothing is queued and no turn is running, because moving a session under a run would strand that
-   * run's answer in a session the page no longer shows. The digest is mechanical and labelled
-   * `by:'budget'` - a runtime that invented a judgement would be lying about what it did.
-   */
-  function settleSessionBudget(){
-    const state=store.read();
-    if(running||state.tasks.some(t=>['pending','running'].includes(t.status)))return null;
-    const forced=refreshForced(state,state.activeThreadId);
-    if(!forced.forced||!forced.facts||forced.facts.archived)return null;
-    const summary=mechanicalSummary(sessionMessages(state,forced.facts.sessionId)).slice(0,SESSION_SUMMARY_MAX);
-    try{return rotateSession({summary,title:'（自动交接）',by:'budget',reason:forced.code,from:forced.facts.sessionId});}
-    catch(error){failures.record({where:'newmate/session-budget',code:error.code||'session_budget_failed',message:String(error.message)});return null;}
-  }
-  /**
-   * THE PROACTIVE HANDOFF.
-   *
-   * A session over the soft budget is tidied by a turn NewMate starts itself: it carries the same
-   * session tools, writes the handoff through newmate_session_refresh, and publishes nothing. What
-   * makes this "proactive" is precisely that no user message is involved - the trigger is the size of
-   * the conversation and its quietness, not a request.
-   *
-   * The order of the decisions is deliberate: switches, queue, budget, quietness, cooldown, then the
-   * model. The mechanical fallback sits BEFORE the cooldown, because three maintenance turns that
-   * produced no summary are the signal that asking again is pointless.
-   */
-  function refreshSessionProactively(){
-    const state=store.read();
-    if(!state.settings.companion||!state.settings.initiative)return null;
-    if(state.tasks.some(t=>['pending','running'].includes(t.status))||state.tasks.length>=2000)return null;
-    const due=refreshDue(state,state.activeThreadId);
-    if(!due.due)return null;
-    const active=state.threads.find(t=>t.id===state.activeThreadId);
-    if(!active||active.archived)return null;
-    if(due.facts.messages<SESSION_MIN_REFRESH_MESSAGES)return null;
-    const lastAt=due.facts.newestMessageAt||active.updated||0;
-    if(now()-lastAt<SESSION_REFRESH_IDLE_MS)return null;
-    const failures=Number(state.initiative.sessionRefreshFailures||0);
-    if(failures>=SESSION_REFRESH_MAX_FAILURES){
-      const summary=mechanicalSummary(sessionMessages(state,active.id)).slice(0,SESSION_SUMMARY_MAX);
-      try{
-        const change=rotateSession({summary,title:'（自动交接）',by:'budget',reason:'maintenance_failed',from:active.id});
-        store.change(s=>{s.initiative.sessionRefreshFailures=0;s.initiative.sessionRefreshAt=now();});
-        return{ok:true,mechanical:true,change};
-      }catch(error){failures.record({where:'newmate/session-maintenance',code:error?.code||'session_maintenance_failed',message:String(error?.message)});return null;}
-    }
-    if(now()-Number(state.initiative.sessionRefreshAt||0)<SESSION_REFRESH_COOLDOWN_MS)return null;
-    /**
-     * HOUSEKEEPING DOES NOT CONSULT THE ATTENTION GATES - measured 2026-11-01 on the live host.
-     *
-     * The first shipped version of this function also required environment() to be ready and un-busy,
-     * and on the acceptance host that meant it NEVER ran: busy is true whenever ANY DSH conversation is
-     * running (the one testing it included), and ready needs the desktop pet live with the user's
-     * desktop active. Hiring the attention gates for a job that neither asks nor tells anything is the
-     * same mistake 0.3.65 removed from reminder delivery: a host-level busy flag let an unrelated
-     * conversation decide. A session refresh needs only what it spends - a model call and the store -
-     * and both already belong to the companion.
-     */
-    const facts=due.facts;
-    const prompt='会话维护（内部动作，本轮不会发给用户，也不需要问候）：这个会话已积累 '+facts.messages+' 条消息 / '+facts.chars+' 字符，达到会话软预算 '+SESSION_BUDGET.messages+' 条 / '+SESSION_BUDGET.chars+' 字符。请用 newmate_session_refresh 写一段交接摘要并开新会话：summary 写清目标、已经完成什么、未完成与下一步、关键事实与出处（不超过 '+SESSION_SUMMARY_MAX+' 字符），不要复述全文；本轮不需要联系用户、不要创建待办、不要发微信、不要执行桌面操作。摘要写完简短回复即可。';
-    const task=enqueue(prompt);
-    store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);t.kind='session_refresh';t.reason=due.code;});
-    return{ok:true,id:task.id,code:due.code,facts:{messages:facts.messages,chars:facts.chars}};
-  }
-  /**
-   * Apply the change a finished turn scheduled - refresh or resume - now that its reply has a home.
-   *
-   * This is the second half of the tools' contract: the model picks the summary and the target, and
-   * the switch happens at the turn boundary, so an exchange is never split across two sessions and an
-   * answer is never stored into a session the page has stopped showing.
-   */
-  function applySessionChange(task){
-    const handoff=task?.sessionHandoff,resume=task?.sessionResume;
-    if(!handoff&&!resume)return null;
-    const state=store.read(),active=state.threads.find(t=>t.id===state.activeThreadId);
-    if(!active||active.id!==task.threadId)return{applied:false,reason:'session_changed'};
-    let change;
-    try{
-      if(handoff)change=rotateSession({summary:handoff.summary,title:handoff.title,by:handoff.by,reason:handoff.reason,from:active.id});
-      else{
-        const target=state.threads.find(t=>t.id===resume.sessionId);
-        if(!target)return{applied:false,reason:'unknown_session'};
-        if(target.id===active.id)return{applied:false,reason:'already_active'};
-        store.change(s=>{
-          const current=s.threads.find(t=>t.id===s.activeThreadId);
-          if(current&&!current.archived){current.archived=true;current.archivedReason='resumed_other';current.archivedAt=now();}
-          const next=s.threads.find(t=>t.id===resume.sessionId);
-          next.archived=false;delete next.archivedReason;delete next.archivedAt;next.updated=now();
-          s.lastThreadRotation={from:current?.id,to:next.id,at:now(),reason:'manual_resume'};
-          s.activeThreadId=next.id;
-        });
-        change={ok:true,applied:true,kind:'resume',sessionId:resume.sessionId,from:active.id};
+  async function refreshContext({reason='manual_refresh',source='user',transcript=null,anchors=null,signal}={}){
+    hintRefresh?.abort();
+    if(refreshPromise)return refreshPromise;
+    if(source==='user'&&running){
+      if(activeAutomatic){
+        userPreempted=true;
+        active?.abort();
+        for(let i=0;i<20&&running;i+=1)await new Promise(r=>setTimeout(r,25));
       }
-    }catch(error){return{applied:false,reason:error.code||'session_change_failed',error:String(error.message)};}
-    return change;
-  }
-  /** One session as a listing row. Handoff SUMMARY is counted here, not carried: a list is not a transcript. */
-  function sessionRow(state,facts){
-    return{sessionId:facts.sessionId,title:facts.title||'',active:facts.active,archived:facts.archived,created:facts.created||null,updated:facts.updated||null,messages:facts.messages,chars:facts.chars,handoffSummaryChars:facts.handoff?.summaryChars||0,...facts.handoff?{handoff:{from:facts.handoff.from,by:facts.handoff.by,at:facts.handoff.at}}:{}};
-  }
-  function sessionList({limit=10}={}){
-    const state=store.read(),rows=(Array.isArray(state.threads)?state.threads:[]).map(thread=>sessionRow(state,sessionFacts(state,thread.id)));
-    rows.sort((left,right)=>(right.updated||0)-(left.updated||0));
-    const page=rows.slice(0,limit);
-    return{ok:true,total:rows.length,returned:page.length,truncated:rows.length>page.length,active:rows.find(row=>row.active)?.sessionId||null,sessions:page};
-  }
-  function sessionRead({sessionId,limit=12,maxChars=8000,maxMessageChars=800}={}){
-    const state=store.read(),facts=sessionFacts(state,sessionId);
-    if(!facts)throw coded('unknown_session','no such NewMate session: '+sessionId);
-    const all=sessionMessages(state,sessionId),kept=[];
-    let chars=0,dropped=0,droppedChars=0,clipped=false;
-    for(let index=all.length-1;index>=0;index-=1){
-      const message=all[index];
-      let body=typeof message.text==='string'?message.text:'';
-      if(!body)continue;
-      if(kept.length>=limit){dropped=index+1;droppedChars+=body.length;continue;}
-      if(body.length>maxMessageChars){droppedChars+=body.length-maxMessageChars;body=body.slice(0,maxMessageChars)+'…';clipped=true;}
-      if(chars+body.length>maxChars&&kept.length){dropped=index+1;droppedChars+=body.length;continue;}
-      kept.push({role:message.role==='user'?'user':'assistant',text:body,at:Number.isFinite(message.at)?message.at:null,proactive:message.proactive===true});
-      chars+=body.length;
+      if(running)throw Error('当前有回复正在进行，请等待完成后再刷新');
     }
-    kept.reverse();
-    return{ok:true,sessionId:facts.sessionId,title:facts.title||'',active:facts.active,archived:facts.archived,total:all.length,chars,kept:kept.length,messages:kept,truncated:{messages:dropped>0,chars:chars>=maxChars||clipped,droppedMessages:dropped,droppedChars},handoff:facts.handoff?{from:facts.handoff.from,fromTitle:facts.handoff.fromTitle,by:facts.handoff.by,at:facts.handoff.at,reason:facts.handoff.reason,summary:facts.handoff.summary}:null};
+    const task=async()=>{
+      const startedAt=now();
+      refreshState={running:true,source,reason,startedAt,finishedAt:0,lastResult:refreshState.lastResult,lastError:null};
+      try{
+        const snapshot=store.read();
+        const epochMsgs=activeEpochMessages(snapshot);
+        const computedAnchors=[...new Set([...(Array.isArray(anchors)?anchors:[]),...extractContextAnchors(epochMsgs)])].slice(0,12);
+        const sweepTranscript=typeof transcript==='string'?transcript:formatSweepTranscript(epochMsgs);
+        const sweepPrompt=buildMemorySweepPrompt({transcript:sweepTranscript,reason,source,localTime:localStamp(now())});
+        let sweepOk=false,sweepData=null,sweepError='';
+        try{
+          const outcome=await withNewMateContext({...nativeMemory(),privateTools,session:{id:UNIFIED_THREAD_ID,taskId:'memory-sweep:'+startedAt},sweeping:true},()=>executeOne(tools,{
+            callId:`newmate-sweep:${randomUUID()}`,
+            name:'agent_api_send',
+            arguments:{
+              prompt:sweepPrompt,
+              tools:{allow:[...MEMORY_SWEEP_TOOLS]},
+              timeout_ms:MEMORY_SWEEP_TIMEOUT_MS,
+              max_steps:MEMORY_SWEEP_MAX_STEPS,
+              output_schema:MEMORY_SWEEP_OUTPUT_SCHEMA,
+            },
+            signal:signal||new AbortController().signal,
+          }));
+          const classified=classifyToolResult('agent_api_send',outcome);
+          if(classified.exit!==0)throw Error(classified.error||'Agent API 调用失败');
+          const env=classified.result;
+          if(env?.ok!==true)throw Error(env?.error||'全量记忆扫掠未完成');
+          const structured=env.result?.structured;
+          if(!structured||typeof structured.summary!=='string'){
+            throw Error('全量记忆扫掠未返回结构化摘要');
+          }
+          sweepData=structured;
+          sweepOk=true;
+        }catch(error){
+          sweepError=String(error?.message||error||'memory_sweep_failed');
+          failures.record({where:'newmate/memory-sweep',code:error?.code||'memory_sweep_failed',message:sweepError,fields:{reason,source}});
+          if(source==='user'){
+            refreshState={...refreshState,running:false,finishedAt:now(),lastError:sweepError};
+            throw Error(sweepError);
+          }
+          if(source==='loop'||source==='auto'){
+            if(source==='auto')store.change(s=>{s.initiative.autoSweepAt=now();});
+            refreshState={...refreshState,running:false,finishedAt:now(),lastError:sweepError};
+            return{ok:false,error:sweepError};
+          }
+        }
+        const checksSnapshot=await collectStartupChecks(signal);
+        const freshMemory=nativeMemory();
+        const at=now();
+        let epoch=null;
+        store.change(s=>{
+          const nextId=(Number(s.contextEpoch?.id)||0)+1;
+          epoch={
+            id:nextId,
+            at,
+            reason,
+            source,
+            sweep:{
+              ok:sweepOk,
+              shortUpdated:Boolean(sweepData?.shortUpdated),
+              coreUpdated:Boolean(sweepData?.coreUpdated),
+              ragUpdated:Boolean(sweepData?.ragUpdated),
+              summary:typeof sweepData?.summary==='string'?sweepData.summary.trim().slice(0,2000):'',
+              openItems:Array.isArray(sweepData?.openItems)?sweepData.openItems.map(v=>String(v||'').trim()).filter(Boolean).slice(0,12):[],
+              keyFacts:Array.isArray(sweepData?.keyFacts)?sweepData.keyFacts.map(v=>String(v||'').trim()).filter(Boolean).slice(0,16):[],
+              ragHints:Array.isArray(sweepData?.ragHints)?sweepData.ragHints.map(v=>String(v||'').trim()).filter(Boolean).slice(0,8):[],
+              anchors:computedAnchors,
+              error:sweepError||null,
+            },
+            startupChecksAt:checksSnapshot.collectedAt,
+          };
+          s.contextEpoch=epoch;
+          s.contextEpochs=[...(Array.isArray(s.contextEpochs)?s.contextEpochs:[]),epoch].slice(-200);
+          s.startupChecks=checksSnapshot;
+          s.initiative.autoSweepAt=at;
+        });
+        refreshState={running:false,source,reason,startedAt,finishedAt:at,lastResult:epoch.sweep,lastError:sweepError||null};
+        return{ok:true,epoch,startupChecks:checksSnapshot,memoryKey:freshMemory.key};
+      }finally{
+        if(refreshState.running)refreshState={...refreshState,running:false,finishedAt:now()};
+        refreshPromise=null;
+      }
+    };
+    refreshPromise=task();
+    return refreshPromise;
   }
-  /**
-   * newmate_session_refresh: DECLARE the handoff, do not perform it.
-   *
-   * Scheduling instead of switching is the whole point: this call happens inside a turn whose answer
-   * has not been stored yet, and a session change there would put the answer into an archived
-   * session. The request is recorded on the running task and applied by the finally block once the
-   * reply is written. What the model chooses is CONTENT (summary, title, reason); which session is
-   * handed off comes from the run's own ALS context, never from an argument.
-   */
-  function sessionRefresh({summary,title='',reason=''}={}){
-    const state=store.read(),session=newMateContext()?.session;
-    const task=session?.taskId?state.tasks.find(t=>t.id===session.taskId):undefined;
-    if(!task||task.status!=='running')throw coded('no_running_turn','a session can only be handed off from inside a running NewMate turn');
-    const active=state.threads.find(t=>t.id===state.activeThreadId);
-    if(!active||active.archived)throw coded('no_active_session','NewMate has no current session to hand off');
-    if(active.id!==task.threadId)throw coded('session_changed','the run is no longer answering in the current session; the handoff was not scheduled');
-    const facts=sessionFacts(state,active.id);
-    if(facts.messages<SESSION_MIN_REFRESH_MESSAGES)throw coded('session_too_short','this session has '+facts.messages+' messages; at least '+SESSION_MIN_REFRESH_MESSAGES+' are needed for a handoff to carry anything');
-    const body=String(summary||'').trim();
-    if(!body)throw coded('summary_required','a handoff needs a summary: write what the next session must know');
-    if(body.length>SESSION_SUMMARY_MAX)throw coded('summary_too_long','summary must be at most '+SESSION_SUMMARY_MAX+' characters (got '+body.length+')');
-    const nextTitle=String(title||'').trim().slice(0,32);
-    store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(t)t.sessionHandoff={summary:body,title:nextTitle,reason:String(reason||'').slice(0,200),by:'self',at:now()};});
-    return{ok:true,scheduled:true,sessionId:active.id,summaryChars:body.length,title:nextTitle||null,turns:{messages:facts.messages,chars:facts.chars},note:'交接已排入本轮：回复写入后生效，当前会话归档并完整保留，新会话开局带着这段摘要。'};
-  }
-  /** newmate_session_resume: the same boundary rule, for bringing an archived session back. */
-  function sessionResume({sessionId}={}){
-    const state=store.read(),session=newMateContext()?.session;
-    const task=session?.taskId?state.tasks.find(t=>t.id===session.taskId):undefined;
-    if(!task||task.status!=='running')throw coded('no_running_turn','a session can only be switched from inside a running NewMate turn');
-    const target=state.threads.find(t=>t.id===sessionId);
-    if(!target)throw coded('unknown_session','no such NewMate session: '+sessionId);
-    if(target.id===state.activeThreadId)throw coded('already_active','that session is already the current one');
-    store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(t)t.sessionResume={sessionId:target.id,at:now()};});
-    return{ok:true,scheduled:true,sessionId:target.id,title:target.title||'',note:'恢复已排入本轮：回复写入后生效，当前会话归档并完整保留。'};
-  }
-  /** Which session this companion is in, how big it is, and which threshold it has crossed. */
-  function sessionStatus(){
-    const state=store.read(),facts=sessionFacts(state,state.activeThreadId);
-    if(!facts)return{ok:false,code:'no_active_session',error:'NewMate has no current session'};
-    const due=refreshDue(state,facts.sessionId),forced=refreshForced(state,facts.sessionId);
-    return{ok:true,sessionId:facts.sessionId,title:facts.title||'',messages:facts.messages,chars:facts.chars,budget:SESSION_BUDGET,hard:SESSION_HARD,due:due.due?due.code:null,forced:forced.forced?forced.code:null,proactive:{failures:Number(state.initiative?.sessionRefreshFailures||0),lastAt:Number(state.initiative?.sessionRefreshAt||0),idleMs:SESSION_REFRESH_IDLE_MS,cooldownMs:SESSION_REFRESH_COOLDOWN_MS},handoff:facts.handoff?{from:facts.handoff.from,by:facts.handoff.by,at:facts.handoff.at,summaryChars:facts.handoff.summaryChars}:null};
+  async function maybeAutoRefreshContext(){
+    const state=store.read();
+    if(running||stopped||refreshState.running)return null;
+    if(state.tasks.some(t=>['pending','running'].includes(t.status)))return null;
+    const budget=contextBudgetStatus(state);
+    const env = environment();
+    if(!budget.nearLimit || env.ready === false || env.busy || env.readerFocused || env.idleMs < MINUTE)return null;
+    if(now()-Number(state.initiative?.autoSweepAt||0)<AUTO_SWEEP_COOLDOWN_MS)return null;
+    try{
+      return await refreshContext({reason:budget.hardLimit?'context_hard_limit':'context_near_limit',source:'auto'});
+    }catch(error){
+      failures.record({where:'newmate/auto-refresh',code:error?.code||'auto_refresh_failed',message:String(error?.message||error)});
+      return null;
+    }
   }
   /**
    * EVIDENCE IS CONSUMED BY A CONTACT, NOT BY AN ATTEMPT.
@@ -1010,7 +1092,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if(gate){store.change(s=>{s.initiative.prepared=null;s.initiative.lastOutcome='prepared_dropped:'+gate;});return{delivered:false,reason:gate};}
     const contentGate=proactiveMessageGate(prepared.text);
     if(contentGate){store.change(s=>{s.initiative.prepared=null;s.initiative.lastOutcome='prepared_dropped:'+contentGate;});return{delivered:false,reason:contentGate};}
-    const destination=rotateForMessage(prepared.subject||'',prepared.text);
+    const destination=UNIFIED_THREAD_ID;
     const memoryKey=nativeMemory().key,marker=memoryMarker();
     const message={id:prepared.taskId||randomUUID(),threadId:destination,role:'assistant',text:prepared.text,plain:prepared.plain,at:now(),proactive:true,autonomous:true,unread:true,preparedAt:prepared.at};
     store.change(s=>{
@@ -1029,15 +1111,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     await notify({...message,text:bubbleText(message),rich_text:message.text});
     return{delivered:true,id:message.id,threadId:destination};
   }
-  function rotateForMessage(topic,text){
-    const state=store.read(),env=environment();const reason=threadHandoff(state,now(),{topic,focused:readingUntil>now()||env.readerFocused,draft:state.attention?.[state.activeThreadId]?.draftUntil>now(),busy:state.tasks.some(t=>t.kind==='chat'&&['pending','running'].includes(t.status)),engagedAt});
-    if(!shouldRotate(reason))return state.activeThreadId;
-    const id=randomUUID();store.change(s=>{if(s.threads.length>=1000)throw Error('对话数量已达到上限');const old=s.threads.find(t=>t.id===s.activeThreadId);old.archived=true;old.archivedReason=reason;s.threads.push({id,title:topic||text.slice(0,32)||'新话题',created:now(),updated:now(),archived:false});s.lastThreadRotation={from:old.id,to:id,at:now(),reason};s.activeThreadId=id;});return id;
-  }
   function probeInitiative(){
     const s=store.read(),env=environment();const gate=initiativeGate(s.settings,s.initiative,now(),{...env,busy:env.busy||s.tasks.some(t=>['pending','running'].includes(t.status))},engagedAt,bootReadyAt);
     if(!gate.allowed)return{ok:true,...gate};
-    if(s.tasks.length>=2000||s.threads.length>=1000)return{ok:true,allowed:false,reason:'capacity'};
+    if(s.tasks.length>=2000)return{ok:true,allowed:false,reason:'capacity'};
     const memoryKey=nativeMemory().key,marker=memoryMarker();const changed=memoryKey!==lastMemoryKey||marker!==lastMemoryMarker;
     const signals=(s.initiative.signals||[]).filter(signal=>now()-signal.at<DAY);const reason=signals.length?'file-change':changed?'memory-change':'check-in';
     const localDue=reason==='check-in'&&(!s.initiative.lastMessageAt?now()-s.initiative.enabledAt>=DAY:now()-s.initiative.lastMessageAt>=3*DAY);
@@ -1053,6 +1130,28 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * actually delivered. Attempts are counted here and only reset by a delivery.
      */
     store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);t.kind='self_activation';t.reason=reason;t.evidence={reason,memoryKey,marker,signals:signals.length,at:now(),digestAt:Number(s.watch?.digestAt)||0};if(localText){t.localText=localText;s.initiative.localChecks=(s.initiative.localChecks||0)+1;}touchDay(s.initiative,now());if(!localText)s.initiative.attempts++;s.initiative.lastAttemptAt=now();s.initiative.nextAttemptAt=now()+nextGap(s.settings,s.initiative);s.initiative.pending={reason,at:now(),attempts:(s.initiative.pending?.attempts||0)+1};s.initiative.lastReason=localText?'gentle-presence':reason;});return{ok:true,allowed:true,id:task.id,reason};
+  }
+  /**
+   * Independent periodic forced proactive conversation (低=24h / 中=12h / 高=4h).
+   *
+   * Strictly decoupled from threshold evidence: never reads or mutates `watch.acc`,
+   * `initiative.nextAttemptAt`, `initiative.unanswered`, `initiative.signals`, or `lastMessageAt`.
+   * Respects companion/initiative switches, quiet hours and snooze.
+   */
+  function probeForcedInitiative(){
+    const s=store.read(),env=environment();
+    const gate=forcedInitiativeGate(s.settings,s.initiative,now(),{busy:env.busy||running||s.tasks.some(t=>['pending','running'].includes(t.status))},bootReadyAt);
+    if(!gate.allowed)return{ok:true,...gate};
+    if(s.tasks.length>=2000)return{ok:true,allowed:false,reason:'capacity'};
+    const hours=Math.round(gate.intervalMs/HOUR);
+    const prompt=`定时主动对话（按频率设置每 ${hours} 小时强制触发一次；不受阈值驱动，也不消耗阈值余量）。请结合上面的可信工作区变动概览、近期 DSH 对话与三层记忆背景，向用户自然、简洁地发起一条有价值的关心或推进提醒（1–2 句话、不超过 240 字符）。不要寒暄空话或复述扫描过程；返回 notify:true、text、可选 topic。`;
+    const task=enqueue(prompt);
+    store.change(st=>{
+      const t=st.tasks.find(x=>x.id===task.id);
+      if(t){t.kind='forced_proactive';t.reason='forced-periodic';}
+      st.initiative.lastForcedAt=now();
+    });
+    return{ok:true,allowed:true,id:task.id,reason:'forced-periodic',intervalMs:gate.intervalMs};
   }
   // Interrupted runs are retained and await explicit retry: no automatic duplicate model spend.
   if (store.read().tasks.some(t => t.status === 'running')) store.change(s => { for (const t of s.tasks) if (t.status === 'running') { t.status = 'interrupted'; t.error = '宿主在任务完成前退出，可显式重试'; } });
@@ -1126,6 +1225,34 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   }
 
   /**
+   * Read-only inspection of trusted workspaces for the startup mandatory check tool-result family.
+   * Never mutates `watch.acc` or triggers `probeInitiative()`; seeds initial baseline snapshots
+   * only when no snapshot exists yet.
+   */
+  function inspectWorkspaces(roots = []) {
+    const state = store.peek(), watch = watchSettings(state.settings);
+    const monitored = (Array.isArray(roots) ? roots : []).filter((root) => typeof root === 'string' && path.isAbsolute(root)).slice(0, MONITOR_DEFAULTS.maxWorkspaces);
+    if (!monitored.length) return { ok: true, skipped: 'no_workspace', roots: [], digest: null };
+    const previous = readWatchSnapshots(), at = now();
+    const windows = Array.isArray(state.watch?.dshWindows) ? state.watch.dshWindows : [];
+    const evaluated = evaluateWorkspaces({ roots: monitored, previous, settings: watch, at, windows });
+    const digest = surveyChanges(evaluated.perWorkspace, { at });
+    if (Object.keys(previous).length === 0) {
+      writeWatchSnapshots(evaluated.snapshots);
+      store.change((s) => {
+        s.watch = {
+          ...(s.watch || {}),
+          roots: Object.keys(evaluated.snapshots),
+          digest: s.watch?.digest || digest,
+          digestAt: s.watch?.digestAt || at,
+        };
+        delete s.watch.snapshots;
+      });
+    }
+    return { ok: true, roots: monitored, digest, description: evaluated.description || '' };
+  }
+
+  /**
    * ONE comparison pass: scan the workspaces, diff against the last snapshot, score, accumulate.
    *
    * Called once at start-up (the user's requirement 1) and on the interval (requirement 2). When the
@@ -1140,7 +1267,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if (!settings.companion) return { ok: true, skipped: 'companion_off', intervalMinutes: watch.intervalMinutes };
     const monitored = (Array.isArray(roots) ? roots : []).filter((root) => typeof root === 'string' && path.isAbsolute(root)).slice(0, MONITOR_DEFAULTS.maxWorkspaces);
     if (!monitored.length) return { ok: true, skipped: 'no_workspace', intervalMinutes: watch.intervalMinutes };
-    const previous = state.watch?.snapshots || {}, acc = Number(state.watch?.acc) || 0, at = now();
+    const previous = readWatchSnapshots(), acc = Number(state.watch?.acc) || 0, at = now();
     const windows = Array.isArray(state.watch?.dshWindows) ? state.watch.dshWindows : [];
     const evaluated = evaluateWorkspaces({ roots: monitored, previous, settings: watch, at, windows });
     /**
@@ -1182,9 +1309,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * first baseline pass had nothing to survey and the old survey was retained).
      */
     const rebaselined = evaluated.perWorkspace.some((entry) => entry.rebased === true);
+    writeWatchSnapshots(evaluated.snapshots);
     store.change((s) => {
       s.watch = {
-        snapshots: evaluated.snapshots,
+        roots: Object.keys(evaluated.snapshots),
         acc: settled.accumulated,
         dshWindows: Array.isArray(s.watch?.dshWindows) ? s.watch.dshWindows : [],
         runs: (s.watch?.runs || 0) + 1,
@@ -1261,11 +1389,11 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * Runs that a person asked for (chat, a scheduled todo) keep the old one-line workspace fact: their
    * prompt is about the user's request, and a full change brief would compete with it.
    */
-  /** The runs a conversation digest may be read for: the unsolicited check-in only. */
-  function tasksBriefable(task){return task?.kind==='self_activation';}
+  /** The runs a conversation digest may be read for: unsolicited threshold or forced check-ins. */
+  function tasksBriefable(task){return task?.kind==='self_activation'||task?.kind==='forced_proactive';}
   function briefBlock(task,dsh){
     const state=store.read(),watch=state.watch||{},settings=state.settings||{},initiative=state.initiative||{},at=now();
-    if(task?.kind!=='self_activation')return '工作区最近变动（稀疏监控的浅层事实，只含文件数量/名称/最新修改时间，不是文件内容）：'+(watch.lastDescription||'（本机尚无对比结果）')+'\n';
+    if(!tasksBriefable(task))return '工作区最近变动（稀疏监控的浅层事实，只含文件数量/名称/最新修改时间，不是文件内容）：'+(watch.lastDescription||'（本机尚无对比结果）')+'\n';
     const memory=nativeMemory();
     const expired=memory.shortMemory.filter(row=>row.expired).length;
     const todos=state.todos.filter(todo=>todo.status==='pending');
@@ -1274,9 +1402,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const lastContact=Math.max(Number(initiative.lastUserAt)||0,Number(initiative.lastMessageAt)||0,Number(initiative.lastReadAt)||0,Number(initiative.enabledAt)||0);
     const quiet=quietSince(Math.max(0,at-lastContact));
     const digest=digestBlock(watch.digest,{now:at});
-    const facts=sessionFacts(state,task.threadId);
+    const budget=contextHistorySize(state);
     const lines=['可较快获取的信息（运行时在发问前整理；这些是背景，不是已经对用户说过的话）：',
-      '- 现在：'+localStamp(at)+'；距最近一次用户互动或主动联系：'+quiet+'；未回应次数 '+(Number(initiative.unanswered)||0)+'；主动性级别 '+(settings.pace||'balanced')+'（阈值 '+(PACES[settings.pace]||PACES.balanced).threshold+'）。'];
+      '- 现在：'+localStamp(at)+'；距最近一次用户互动或主动联系：'+quiet+'；未回应次数 '+(Number(initiative.unanswered)||0)+'；主动性级别 '+(settings.pace||'balanced')+'（阈值 '+(PACES[settings.pace]||PACES.balanced).threshold+'；定时强制周期 '+Math.round(paceForcedInterval(settings.pace)/HOUR)+'h）。'];
     if(digest){
       lines.push('- '+digest.text);
       if(digest.stale)lines.push('  注意：这份概览扫描于 '+localStamp(digest.at)+'，距现在约 '+Math.max(1,Math.round(digest.ageMs/60000))+' 分钟，只能当作「最近」的背景，不能写成「刚刚」「现在」。');
@@ -1286,7 +1414,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     }else lines.push('- 工作区最近变动：'+(watch.lastDescription||'（本机尚无对比结果）'));
     lines.push('- 记忆：长期记忆 RAG '+(memory.longTermMemory.available?'可用':'不可用')+'；短期记忆 '+memory.shortMemory.length+' 条（其中已过期 '+expired+' 条，过期内容不可当作当前事实）。');
     lines.push('- 待办：未投递 '+todos.length+' 条，其中 '+dueNow.length+' 条已到点、'+dueSoon.length+' 条 24 小时内到期。');
-    if(facts)lines.push('- 本会话消息 '+facts.messages+' 条 / '+facts.chars+' 字符。');
+    lines.push('- 当前连续上下文窗口（epoch #'+(state.contextEpoch?.id||1)+'）：'+budget.messages+' 条消息 / '+budget.chars+' 字符。');
     /**
      * THE LAST TEN DSH CONVERSATIONS, AND WHAT TO DO WITH THEM (2026-11-24).
      *
@@ -1327,13 +1455,16 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   };
 
   /** The monitor as data, for the state route and the settings page. */
-  function watchStatus() {
-    const state = store.read(), watch = watchSettings(state.settings), monitored = state.watch || {};
+  function watchStatus(state = store.peek()) {
+    const watch = watchSettings(state.settings), monitored = state.watch || {};
+    const workspaces = Array.isArray(monitored.roots) && monitored.roots.length
+      ? monitored.roots
+      : (monitored.snapshots ? Object.keys(monitored.snapshots) : Object.keys(readWatchSnapshots()));
     return {
       enabled: watch.enabled, intervalMinutes: watch.intervalMinutes, threshold: watch.threshold, thresholdFromPace: true, pace: state.settings.pace || 'balanced', depth: watch.depth, dshWeight: watch.dshWeight,
       companion: state.settings.companion === true, acc: Number(monitored.acc) || 0, runs: Number(monitored.runs) || 0,
       lastRunAt: monitored.lastRunAt || 0, lastScore: monitored.lastScore || 0, lastDescription: monitored.lastDescription || '',
-      lastEvent: monitored.lastEvent || null, workspaces: Object.keys(monitored.snapshots || {}),
+      lastEvent: monitored.lastEvent || null, workspaces,
       // The brief as data: when it was surveyed, how big it is and whether the age makes it background.
       // `stale` is computed here so the panel and the prompt answer the same question the same way.
       brief: monitored.digest ? { at: monitored.digestAt || monitored.digest.at || 0, ageMs: Math.max(0, now() - (monitored.digestAt || monitored.digest.at || 0)), stale: Math.max(0, now() - (monitored.digestAt || monitored.digest.at || 0)) > DIGEST_DEFAULTS.maxAgeMs, workspaces: monitored.digest.workspaces?.length || 0, files: monitored.digest.totals?.files || 0, chars: summariseChanges(monitored.digest, { now: now() }).length, partial: (monitored.digest.workspaces || []).some((entry) => entry.coverage && (entry.coverage.omittedDirectories || entry.coverage.omittedFiles)) } : null,
@@ -1345,29 +1476,50 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   }
 
   return {
-    sweepWorkspaces, watchStatus, noteDshActivity,
-    sessionStatus, sessionList, sessionRead, sessionRefresh, sessionResume,
+    sweepWorkspaces, inspectWorkspaces, watchStatus, noteDshActivity,
+    refreshContext, refreshStatus, contextBudgetStatus, companionHints,
+    startupChecks: {
+      version: STARTUP_CHECK_FAMILY_VERSION,
+      register: (entry) => startupChecks.register(entry),
+      list: () => checkFamily(readPretokenPlan(root)).list(),
+      collect: () => collectStartupChecks(),
+      snapshot: () => normalizeStartupChecksSnapshot(store.read().startupChecks),
+    },
     todoAdd(input,execution,source='agent'){const value=todoInput(input,now()),id=randomUUID();store.change(s=>{if(s.todos.length>=2000||s.todos.filter(t=>['pending','delivering'].includes(t.status)).length>=100)throw Error('待办列表已达到容量上限');s.todos.push({id,...value,created:now(),status:'pending',source,origin:computerUseCaller(execution)||undefined});});return{ok:true,todo:store.read().todos.find(t=>t.id===id)};},
     todoList(){return{ok:true,todos:store.read().todos};},
     todoCancel(id){store.change(s=>{const t=s.todos.find(t=>t.id===id);if(!t||!['pending','failed'].includes(t.status))throw Error('该待办不存在、已投递或正在投递');t.status='cancelled';t.cancelledAt=now();delete t.deferred;});return{ok:true,id};},
-    state: store.read, deliveryBlocker, deliveryReady, newmateIdle, loopStatus: () => live.snapshot(), ask, answerQuestion, pendingQuestion, enqueue, tick, initiativeStatus(){const s=store.read(),env=environment();const quiet=quietWindow(s.settings);return{...initiativeGate(s.settings,s.initiative,now(),{...env,busy:env.busy||running||s.tasks.some(t=>['pending','running'].includes(t.status))},engagedAt,bootReadyAt),nextAttemptAt:s.initiative.nextAttemptAt,lastReason:s.initiative.lastReason,lastOutcome:s.initiative.lastOutcome,quiet:{...quiet,startLabel:quietClock(quiet.start),endLabel:quietClock(quiet.end)},evidence:s.initiative.evidence||null,pendingEvidence:s.initiative.pending||null,signals:(s.initiative.signals||[]).length,prepared:s.initiative.prepared?{at:s.initiative.prepared.at,expiresAt:s.initiative.prepared.expiresAt,subject:s.initiative.prepared.subject||null,chars:(s.initiative.prepared.text||'').length,reason:s.initiative.prepared.reason||null}:null};},stop() { stopped = true; settleAsk({ ok: false, code: 'question_aborted', error: 'the companion stopped before the user answered', questionId: null }); active?.abort(); },
+    state: store.read, snapshot: store.peek, deliveryBlocker, deliveryReady, newmateIdle, loopStatus: () => live.snapshot(), ask, answerQuestion, pendingQuestion, enqueue, tick,
+    initiativeStatus(s = store.peek()){
+      const env=environment();const quiet=quietWindow(s.settings);
+      const isBusy=env.busy||running||s.tasks.some(t=>['pending','running'].includes(t.status));
+      const forced=forcedInitiativeGate(s.settings,s.initiative,now(),{busy:isBusy},bootReadyAt);
+      return{
+        ...initiativeGate(s.settings,s.initiative,now(),{...env,busy:isBusy},engagedAt,bootReadyAt),
+        nextAttemptAt:s.initiative.nextAttemptAt,
+        lastReason:s.initiative.lastReason,
+        lastOutcome:s.initiative.lastOutcome,
+        quiet:{...quiet,startLabel:quietClock(quiet.start),endLabel:quietClock(quiet.end)},
+        evidence:s.initiative.evidence||null,
+        pendingEvidence:s.initiative.pending||null,
+        signals:(s.initiative.signals||[]).length,
+        prepared:s.initiative.prepared?{at:s.initiative.prepared.at,expiresAt:s.initiative.prepared.expiresAt,subject:s.initiative.prepared.subject||null,chars:(s.initiative.prepared.text||'').length,reason:s.initiative.prepared.reason||null}:null,
+        forced:{...forced,lastForcedAt:s.initiative.lastForcedAt||0,sent:s.initiative.forcedSent||0,lastOutcome:s.initiative.lastForcedOutcome||null},
+      };
+    },
+    stop() { stopped = true; startupLifetime.abort(); hintRefresh?.abort(); settleAsk({ ok: false, code: 'question_aborted', error: 'the companion stopped before the user answered', questionId: null }); active?.abort(); },
     async configure(settings) {
       if(!settings||Object.keys(settings).some(k=>!['companion','notifications','watchEnabled','watchIntervalMinutes','watchDepth','watchDshWeight',...Object.keys(INITIATIVE_DEFAULTS)].includes(k)))throw Error('陪伴设置无效');
       for(const [key,value]of Object.entries(settings)){if(['companion','notifications','initiative','quietEnabled'].includes(key)&&typeof value!=='boolean')throw Error('开关无效');if(key==='pace'&&(typeof value!=='string'||!Object.hasOwn(PACES,value)))throw Error('陪伴频率无效');if(['quietStart','quietEnd'].includes(key)&&(!Number.isInteger(value)||value<0||value>QUIET_LAST_MINUTES||value%QUIET_STEP_MINUTES!==0))throw Error('静默时间须为 00:00–23:30 之间的半小时');if(key==='watchEnabled'&&typeof value!=='boolean')throw Error('监控开关无效');if(key==='watchIntervalMinutes'&&(!Number.isInteger(value)||value<5||value>1440))throw Error('监控间隔须为 5–1440 分钟');if(key==='watchThreshold')throw Error('监控阈值已并入主动性选择，请改 pace');if(key==='watchDepth'&&(!Number.isInteger(value)||value<0||value>8))throw Error('监控深度须为 0–8');if(key==='watchDshWeight'&&(!Number.isFinite(value)||value<0||value>1))throw Error('DSH 变动权重须在 0–1 之间');if(key==='snoozeUntil'&&(!Number.isFinite(value)||value<0||value>now()+7*DAY))throw Error('暂停期限无效');}
-      const before=store.read().settings;store.change(s=>{Object.assign(s.settings,settings,{notifications:false});if(settings.companion===false||settings.initiative===false)for(const task of s.tasks)if(['measurement','self_activation'].includes(task.kind)&&task.status==='pending')task.status='paused';});
-      if((settings.companion===true&&!before.companion)||(settings.initiative===true&&!before.initiative))store.change(s=>{s.initiative.enabledAt=now();s.initiative.nextAttemptAt=Math.max(s.initiative.nextAttemptAt||0,now()+20*MINUTE);});
+      const before=store.read().settings;store.change(s=>{Object.assign(s.settings,settings,{notifications:false});if(settings.companion===false||settings.initiative===false)for(const task of s.tasks)if(['measurement','self_activation','forced_proactive'].includes(task.kind)&&task.status==='pending')task.status='paused';});
+      if((settings.companion===true&&!before.companion)||(settings.initiative===true&&!before.initiative))store.change(s=>{s.initiative.enabledAt=now();s.initiative.nextAttemptAt=Math.max(s.initiative.nextAttemptAt||0,now()+20*MINUTE);s.initiative.lastForcedAt=now();});
       if((settings.companion===false||settings.initiative===false)&&activeAutomatic)active?.abort();
       try{if(settings.companion!==undefined)await onCompanion(settings.companion);}catch(error){store.change(s=>{s.settings=before;});throw error;}
       return{ok:true,settings:store.read().settings};
     },
-    createThread() {const id=randomUUID();store.change(s=>{if(s.threads.length>=1000)throw Error('对话数量已达到上限');const previous=s.threads.find(t=>t.id===s.activeThreadId);if(previous)previous.archived=true;s.threads.push({id,title:'新对话',created:now(),updated:now(),archived:false});s.activeThreadId=id;});return{ok:true,id};},
-    selectThread(id) {thread(id);return{ok:true};},
-    renameThread() {throw Error('历史对话只读，不能编辑标题');},
-    archiveThread() {throw Error('历史对话只读，不能修改或重新激活');},
     presence(focused,client,sequence,editing=false) {presence(focused,client,sequence);return{ok:true};},
-    attention(id,editing,client='legacy',sequence=0){if(typeof editing!=='boolean'||typeof client!=='string'||!client||client.length>100||!Number.isFinite(sequence))throw Error('草稿状态无效');thread(id);const old=store.read().attention?.[id]?.draftClients?.[client];if(old&&sequence<=old.sequence)return{ok:true};store.change(s=>{s.attention ||= {};const a=s.attention[id] ||= {};a.draftClients ||= {};for(const [key,value]of Object.entries(a.draftClients))if(value.until<=now()&&key!==client)delete a.draftClients[key];if(Object.keys(a.draftClients).length>=64&&!a.draftClients[client])throw Error('草稿窗口过多');a.draftClients[client]={until:editing?now()+DAY:0,sequence};a.draftUntil=Math.max(0,...Object.values(a.draftClients).map(v=>v.until));});return{ok:true};},
+    attention(id,editing,client='legacy',sequence=0){if(typeof editing!=='boolean'||typeof client!=='string'||!client||client.length>100||!Number.isFinite(sequence))throw Error('草稿状态无效');const targetId=thread().id;const old=store.peek().attention?.[targetId]?.draftClients?.[client];if(old&&sequence<=old.sequence)return{ok:true};store.change(s=>{s.attention ||= {};const a=s.attention[targetId] ||= {};a.draftClients ||= {};for(const [key,value]of Object.entries(a.draftClients))if(value.until<=now()&&key!==client)delete a.draftClients[key];if(Object.keys(a.draftClients).length>=64&&!a.draftClients[client])throw Error('草稿窗口过多');a.draftClients[client]={until:editing?now()+DAY:0,sequence};a.draftUntil=Math.max(0,...Object.values(a.draftClients).map(v=>v.until));});return{ok:true};},
     interaction(){return{running,taskId:activeTask?.id||null,steering:guide?.pending.length||0};},
-    markRead(id,focused=false,client,sequence) {if(focused&&presence(true,client,sequence)===false)return{ok:true};if(store.read().messages.some(m=>m.threadId===id&&m.unread))store.change(s=>{if(focused&&id===s.activeThreadId&&s.messages.some(m=>m.threadId===id&&m.unread&&m.proactive)){s.initiative.unanswered=0;s.initiative.lastReadAt=now();s.initiative.nextAttemptAt=now()+(PACES[s.settings.pace]||PACES.balanced).gap;}for(const m of s.messages)if(m.threadId===id)m.unread=false;});return{ok:true};},
+    markRead(id,focused=false,client,sequence) {if(focused&&presence(true,client,sequence)===false)return{ok:true};if(store.read().messages.some(m=>m.unread))store.change(s=>{if(focused&&s.messages.some(m=>m.unread&&m.proactive&&!m.forced)){s.initiative.unanswered=0;s.initiative.lastReadAt=now();s.initiative.nextAttemptAt=now()+(PACES[s.settings.pace]||PACES.balanced).gap;}for(const m of s.messages)m.unread=false;});return{ok:true};},
     async message(text,options={}) {
       if(!store.read().settings.companion)throw Error('陪伴开关未开启，主动消息已暂停');
       if(typeof text!=='string'||!text.trim()||text.length>16000)throw Error('消息须为 1–16000 字符');
@@ -1376,11 +1528,11 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       if(options.topic!==undefined&&(typeof options.topic!=='string'||options.topic.length>80))throw Error('话题须为80字符以内');
       const contentGate=proactiveMessageGate(text,false);
       if(contentGate)return{ok:true,suppressed:contentGate,interrupted:false};
-      const id=options.id||randomUUID(),target=thread(options.threadId);
+      const id=options.id||randomUUID();thread();
       if(store.read().messages.some(m=>m.id===id))return{ok:true,id,duplicate:true};
-      const destination=rotateForMessage(options.topic||'',text);
+      const destination=UNIFIED_THREAD_ID;
       const message={id,threadId:destination,role:'assistant',text:text.trim(),summary:options.summary,at:now(),proactive:true,unread:true};
-      store.change(s=>{s.messages.push(message);s.threads.find(t=>t.id===destination).updated=now();});const delivery=await notify(message);return{ok:true,id,...delivery};
+      store.change(s=>{s.messages.push(message);const t=s.threads.find(t=>t.id===destination);if(t)t.updated=now();});const delivery=await notify(message);return{ok:true,id,...delivery};
     },
     /**
      * The initialization payload, for readers outside a run (the tool, the MCP endpoint, the page).
@@ -1389,7 +1541,19 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * NewMate's own prefix. `newmate_core_memory` is the one reader that returns the bodies, and it
      * refuses outside a NewMate run.
      */
-    memoryContext() { const value=nativeMemory(); return {key:value.key,longTermMemory:structuredClone(value.longTermMemory),shortMemory:structuredClone(value.shortMemory),shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory?structuredClone(value.coreMemory):null,tools:structuredClone(value.tools),toolsMissing:structuredClone(value.toolsMissing),cacheHits:value.cacheHits()}; },
+    memoryContext() {
+      const catalog = inspectionCatalog();
+      const value = nativeMemory(catalog);
+      const { schemas, general } = catalog;
+      const generalTools = schemas.filter(({ name }) => general.includes(name))
+        .map(({ name, parameters }) => ({ name, parameters: parameters ?? { type: 'object' } }));
+      const communication = catalog.communication ? {
+        family: COMMUNICATION_FAMILY,
+        tools: Object.keys(catalog.communication.definitions),
+        error: catalog.communication.error,
+      } : null;
+      return structuredClone({key:value.key,longTermMemory:value.longTermMemory,shortMemory:value.shortMemory,shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory,tools:value.tools,generalTools,communication,toolsMissing:value.toolsMissing,cacheHits:value.cacheHits()});
+    },
     /**
      * ONE INTERIM SENTENCE, PUBLISHED WHILE THE TURN KEEPS RUNNING.
      *
@@ -1453,37 +1617,44 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * the TASK prompt keeps the words plus the block that describes them, built once here so a
      * steer, a queued merge and a fresh task all carry the same facts.
      */
-    chat(text, execution, threadId, attachments) {
+    chat(text, execution, _threadId, attachments) {
       const files=normalizeAttachments(attachments),words=typeof text==='string'?text:'';
       if(!files.length&&!words.trim())throw Error('消息须为 1–16000 字符');
       if(words.length>16000)throw Error('消息须为 1–16000 字符');
       const prompt=withAttachments(words,files);
-      const selected=thread(threadId),caller=computerUseCaller(execution),origin=caller?.startsWith('dsh-session:')?caller.slice('dsh-session:'.length):undefined;
-      const inputId=randomUUID();let task,mode='start';
-      /**
-       * A USER MESSAGE OUTRANKS MAINTENANCE.
-       *
-       * A session-refresh turn exists only to write a summary, so typing at it must cancel it and
-       * become an ordinary chat turn. Steering into it was the trap: the run would end, hand the user's
-       * words back as the pending maintenance prompt, and answer them inside a housekeeping turn. The
-       * aborted turn is recorded as interrupted (nothing was said), and the user's message starts its
-       * own task, which the same tick runs.
-       */
-      const cancelMaintenance=running&&activeTask?.destination==='newmate'&&activeTask.kind==='session_refresh';
-      if(cancelMaintenance){userPreempted=true;active.abort();}
-      if(!cancelMaintenance&&running&&activeTask?.threadId===selected.id&&activeTask.destination==='newmate'){
+      hintRefresh?.abort();
+      const caller=computerUseCaller(execution),origin=caller?.startsWith('dsh-session:')?caller.slice('dsh-session:'.length):undefined;
+      const inputId=randomUUID(),sentAt=now();
+      let task,mode='start',abortActive=false,userMessage=null;
+      if(running&&activeTask?.destination==='newmate'){
         if(guide.pending.length>=32||guide.pending.reduce((n,m)=>n+m.content[0].text.length,0)+prompt.length>32000)throw Error('当前引导过长，请等待当前回复处理');
         task={ok:true,id:activeTask.id};mode='steer';
-        if(activeAutomatic){manualRestart=true;store.change(s=>{const t=s.tasks.find(t=>t.id===activeTask.id);t.kind='chat';t.prompt=prompt;if(origin)t.origin=origin;if(files.length)t.attachments=files;});active.abort();}
-        else guide.pending.push({role:'user',content:[{type:'text',text:prompt}],timestamp:now()});
-      }else{
-        if(running&&activeTask?.destination==='newmate'&&activeTask.threadId!==selected.id){userPreempted=true;active.abort();}
-        const pending=store.read().tasks.find(t=>t.kind==='chat'&&t.threadId===selected.id&&t.status==='pending');
-        if(pending){task={ok:true,id:pending.id};mode='steer';store.change(s=>{const t=s.tasks.find(t=>t.id===pending.id);t.prompt=[t.prompt,prompt].filter(Boolean).join('\n');if(files.length)t.attachments=[...(t.attachments||[]),...files];});}
-        else {task=enqueue(prompt,'newmate',randomUUID(),selected.id,{attachments:files});store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);t.kind='chat';if(origin)t.origin=origin;});}
+        if(activeAutomatic){manualRestart=true;abortActive=true;}
+        else guide.pending.push({role:'user',content:[{type:'text',text:prompt}],timestamp:sentAt});
       }
-      store.change(s=>{s.messages.push({role:'user',text:words,threadId:selected.id,at:now(),id:inputId,steerTaskId:task.id,...(files.length?{attachments:files}:{})});const p=s.initiative;p.lastUserAt=now();p.unanswered=0;p.nextAttemptAt=Math.max(p.nextAttemptAt||0,now()+45*MINUTE);s.attention ||= {};s.attention[selected.id]={...(s.attention[selected.id]||{}),lastFocusedAt:now(),draftUntil:0};const t=s.threads.find(t=>t.id===selected.id);t.updated=now();if(t.title==='新对话')t.title=(words.trim()||files[0].name).slice(0,32);});
-      if(!running)queueMicrotask(()=>tick().catch(e=>logger?.warn?.(e.message)));return{...task,mode,inputId,...(files.length?{attachments:files.length}:{})};
+      store.change(s=>{
+        let selected=(Array.isArray(s.threads)?s.threads:[]).find(t=>t&&t.id===UNIFIED_THREAD_ID);
+        if(!selected){selected={id:UNIFIED_THREAD_ID,title:'NewMate',created:sentAt,updated:sentAt,archived:false};s.threads=[selected];s.activeThreadId=UNIFIED_THREAD_ID;}
+        if(mode==='steer'){
+          if(abortActive){const t=s.tasks.find(t=>t.id===task.id);if(t){t.kind='chat';t.prompt=prompt;if(origin)t.origin=origin;if(files.length)t.attachments=files;}}
+        }else{
+          const pendingTask=s.tasks.find(t=>t.kind==='chat'&&t.status==='pending');
+          if(pendingTask){task={ok:true,id:pendingTask.id};mode='steer';pendingTask.prompt=[pendingTask.prompt,prompt].filter(Boolean).join('\n');if(files.length)pendingTask.attachments=[...(pendingTask.attachments||[]),...files];}
+          else{
+            if(s.tasks.filter(t=>['pending','running'].includes(t.status)).length>=100||s.tasks.length>=2000)throw Error('持久任务队列已达到容量上限');
+            const id=randomUUID();task={ok:true,id};
+            s.tasks.push({id,prompt,destination:'newmate',threadId:selected.id,status:'pending',created:sentAt,kind:'chat',...(origin?{origin}:{}),...(files.length?{attachments:files}:{})});
+          }
+        }
+        userMessage={role:'user',text:words,threadId:selected.id,at:sentAt,id:inputId,steerTaskId:task.id,...(files.length?{attachments:files}:{})};
+        s.messages.push(userMessage);
+        const p=s.initiative;p.lastUserAt=sentAt;p.unanswered=0;p.nextAttemptAt=Math.max(p.nextAttemptAt||0,sentAt+45*MINUTE);
+        s.attention ||= {};s.attention[selected.id]={...(s.attention[selected.id]||{}),lastFocusedAt:sentAt,draftUntil:0};
+        selected.updated=sentAt;
+      });
+      if(abortActive)active.abort();
+      if(!running)queueMicrotask(()=>tick().catch(e=>logger?.warn?.(e.message)));
+      return{...task,mode,inputId,message:userMessage,...(files.length?{attachments:files.length}:{})};
     },
     /**
      * Store one file the user handed over, for either entrance (the page route and the WeChat
@@ -1499,7 +1670,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     readAttachment({ path: target, offset, limit } = {}) {
       return readUploadContent({ root, path: target, offset, limit });
     },
-    retry(id) { store.change(s => { const t = s.tasks.find(t => t.id === id); if (!t || (t.todoId&&s.todos.find(todo=>todo.id===t.todoId)?.status==='cancelled') || t.threadId!==s.activeThreadId || ['measurement','self_activation'].includes(t.kind)|| !['failed','interrupted'].includes(t.status)) throw Error('历史/自动任务只读或任务不可重试'); t.status = 'pending'; delete t.error;if(t.todoId){const todo=s.todos.find(todo=>todo.id===t.todoId);if(todo){todo.status='activated';delete todo.error;}} }); return { ok: true }; },
+    retry(id) { store.change(s => { const t = s.tasks.find(t => t.id === id); if (!t || (t.todoId&&s.todos.find(todo=>todo.id===t.todoId)?.status==='cancelled') || ['measurement','self_activation','forced_proactive'].includes(t.kind)|| !['failed','interrupted'].includes(t.status)) throw Error('自动任务只读或任务不可重试'); t.status = 'pending'; delete t.error;if(t.todoId){const todo=s.todos.find(todo=>todo.id===t.todoId);if(todo){todo.status='activated';delete todo.error;}} }); return { ok: true }; },
     wake(prompt, execution) { return enqueue(prompt, currentConversation(execution)); },
     measure(directory, filename) {
       if(!store.read().settings.companion)return;

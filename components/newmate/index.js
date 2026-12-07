@@ -8,10 +8,11 @@ import { schema } from '../../lib/schema.js';
 import { createNewMateMcp, MCP_ROUTE } from './lib/mcp.js';
 import { createNewMateSearch } from './lib/web-search.js';
 import { createConversationBridge } from './lib/conversations.js';
-import { createSessionBridge } from './lib/sessions.js';
+import { createAskTool, NEWMATE_ASK_TOOL } from './lib/ask.js';
 import { coreMemoryDefinition } from './lib/core-memory.js';
 import { interimDefinition } from './lib/interim.js';
 import { createWechatChannel } from './lib/wechat-channel.js';
+import { CLAWBOT_FILE, createCommunicationFamily } from './lib/communication-tools.js';
 import { MONITOR_DEFAULTS, uniqueRoots } from './lib/workspace-diff.js';
 import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
@@ -33,6 +34,8 @@ export function apply(ctx, config) {
   /** One-shot diagnostic: what the host compaction service exposes in this row scope. */
   const compactionProbe = () => { const service = ctx.get?.("compaction"); if (!service) return { present: false }; const keys = Object.keys(service); return { present: true, type: typeof service, keys, methods: keys.filter((key) => typeof service[key] === "function").map((key) => key + "/" + String(service[key]).slice(0, 160)) }; };
   const core = ctx.get?.('newmarkComponents');
+  const privateTools = Object.create(null);
+  const communicationFamily = createCommunicationFamily({ root: resolveRoot(config), tools: ctx.tools, getChannel: () => wechat, logger: ctx.logger });
   let disposed=false,lastPetCommand='';
   let companionChange=Promise.resolve();
   const companion=enabled=>companionChange=companionChange.catch(()=>{}).then(async()=>{
@@ -50,7 +53,7 @@ export function apply(ctx, config) {
    * "unavailable" in the digest instead of failing the run.
    */
   const dshConversations = () => (conversations ? { list: (args) => conversations.list(args), read: (args) => conversations.read(args) } : null);
-  const mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx) });
+  const mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
   /**
    * The WeChat ClawBot channel. Driven from the settings page (one button, two states) and
    * independent of the companion switches: it forwards the final reply of a run the WeChat message
@@ -75,20 +78,11 @@ export function apply(ctx, config) {
    * failing to mount.
    */
   const conversations=createConversationBridge({services:{agents:()=>ctx.get?.('agents'),presets:()=>ctx.get?.('agentPresets'),workspaces:()=>ctx.get?.('workspaceRegistry'),persistence:()=>ctx.get?.('sessionPersistence'),sessionQuery:()=>ctx.get?.('sessionQuery'),goals:()=>ctx.get?.('goals'),model:()=>{const selection=readCoreSelection({core});return selection?.ok?{provider:selection.provider,model:selection.model,...selection.reasoningEffort?{reasoningEffort:selection.reasoningEffort}:{}}:undefined;}},log:(where,error)=>ctx.logger?.warn?.(where+': '+error?.message)});
-  const privateTools={...(globalThis[Symbol.for("newmark.newmate.privateTools")] || {})};
   for(const definition of conversations.definitions)privateTools[definition.name]=definition;
   /**
-   * NewMate's OWN sessions, managed by the companion itself.
-   *
-   * Different from ~conversations~ above: those act on real DSH conversations (and are somebody
-   * else's session); these act on the threads NewMate keeps for its own dialogue with the user. They
-   * are private tools for the same reason, and they are deliberately NOT request-bound - an
-   * autonomous check-in is exactly when a handoff has to be possible, because nobody is there to
-   * press a button. The session a call refreshes comes from the run's context, never from an
-   * argument; see lib/sessions.js.
+   * User clarification pause tool: private to NewMate runs, routed directly to the NewMate instance.
    */
-  const sessions=createSessionBridge({services:{sessions:()=>mate},log:(where,error)=>ctx.logger?.warn?.(where+': '+error?.message)});
-  for(const definition of sessions.definitions)privateTools[definition.name]=definition;
+  privateTools[NEWMATE_ASK_TOOL] = createAskTool(mate);
   /**
    * CORE MEMORY, as a private tool of the companion.
    *
@@ -111,22 +105,7 @@ export function apply(ctx, config) {
    */
   const interim=interimDefinition({services:{mate:()=>mate}});
   privateTools[interim.name]=interim;
-  /**
-   * The report path: NewMate telling the user something it found out by itself.
-   *
-   * It is a PRIVATE tool (NewMate's run only) rather than a shared registration, because it speaks
-   * in NewMate's voice about NewMate's work. It is deliberately NOT a request tool: an autonomous
-   * check-in that discovers a real problem is exactly the case the user asked for. The bounds live
-   * in the channel (800 chars, 6 an hour, no identical text twice in 10 minutes), so the tool body
-   * stays one call and every refusal stays a named code the model can act on.
-   */
-  const reportTool = {
-    name: 'newmate_wechat_send_text',
-    description: '主动向用户的微信（ClawBot）发一条简短汇报：定时项跑完、交给某个对话的工作有了结论、你发现并确认的真实问题、某个任务失败或你做不了的原因。一句话到一小段（≤800 字），说清「发生了什么 + 需要用户做什么」；不要用它寒暄、道谢或罗列权限和能力。同一内容十分钟内不会重复发送，一小时最多 6 条；未连接时返回 wechat_not_connected。',
-    parameters: { type: 'object', properties: { text: { type: 'string', minLength: 1, maxLength: 800 } }, required: ['text'], additionalProperties: false },
-    execute: (args) => wechat.sendText(args),
-  };
-  globalThis[Symbol.for("newmark.newmate.privateTools")] = { ...privateTools, newmate_wechat_send_text: reportTool, newmate_search: search.definition, compact_context: { name: "compact_context", description: "Compress earlier turns into the summary you provide; the run loop replaces its own history.", parameters: { type: "object", properties: { summary: { type: "string", minLength: 1, maxLength: 12000 }, keepRecent: { type: "integer", minimum: 2, maximum: 40 } }, required: ["summary"], additionalProperties: false }, execute: () => ({ ok: false, error: "compact_context is applied by the run loop" }) } };
+  privateTools.newmate_search = search.definition;
   const mcp=createNewMateMcp({root:resolveRoot(config),mate});
   for(const definition of mcp.definitions)ctx.effect(()=>ctx.tools.register(definition),`newmate-call-${definition.name}`);
   ctx.effect(()=>ctx.tools.register({name:'newmate_mcp_info',description:'Enable the NewMate MCP credential and return its endpoint path and local token file. The token is not returned in chat.',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'object'},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},execute:mcp.info}),'newmate-mcp-info');
@@ -139,6 +118,7 @@ export function apply(ctx, config) {
    * nothing, which is exactly the silent failure a restart used to produce.
    */
   ctx.effect(() => { const timer = setTimeout(() => { try { wechat.resume(); } catch (e) { ctx.logger?.warn?.('newmate/wechat-resume: ' + e.message); } }, 4000); timer.unref?.(); return () => clearTimeout(timer); }, 'newmate-wechat-resume');
+  ctx.effect(() => { let cancelled = false; const timer = setTimeout(() => { if (!cancelled && !disposed) mate.startupChecks.collect().catch(e => ctx.logger?.warn?.('newmate/startup-checks-boot: ' + e.message)); }, 1500); timer.unref?.(); return () => { cancelled = true; clearTimeout(timer); }; }, 'newmate-startup-checks-boot');
   ctx.effect(() => { const timer = setInterval(async()=>{try{const command=companionPetEvents().command;if(command?.id&&command.id!==lastPetCommand&&command.action==='stop-companion'){lastPetCommand=command.id;await mate.configure({companion:false});}await mate.tick();}catch(e){ctx.logger?.warn?.(e.message);}},1500); timer.unref?.(); return () => clearInterval(timer); }, 'newmate-worker');
   /**
    * Sparse measurement of the DSH workspaces themselves.
@@ -241,7 +221,7 @@ export function apply(ctx, config) {
     schedule();
     return () => { disposed = true; clearTimeout(boot); clearTimeout(timer); };
   }, 'newmate-workspace-monitor');
-  for (const [toolName, action] of [['newmate_task', (a, e) => mate.wake(a.prompt, e)], ['newmate_state', () => ({ ...mate.state(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), watch: mate.watchStatus() })]]) {
+  for (const [toolName, action] of [['newmate_task', (a, e) => mate.wake(a.prompt, e)], ['newmate_state', () => { const s = mate.snapshot ? mate.snapshot() : mate.state(); const { watch: _w, ...rest } = s; return { ...rest, agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), watch: mate.watchStatus(s), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list() }; }]]) {
     ctx.effect(() => ctx.tools.register({ name: toolName, description: toolName === 'newmate_task' ? 'Persist a task in NewMate and awaken only this DSH conversation. No deletion permission.' : 'Read NewMate persistent tasks, companion state and the live agent-loop status of the current or last run (phase, model turn, tool calls, current tool, recent tool events).',
       parameters: { type: 'object', properties: toolName === 'newmate_task' ? { prompt: { type: 'string', maxLength: 16000 } } : {}, required: toolName === 'newmate_task' ? ['prompt'] : [], additionalProperties: false },
       output: { schema: { type: 'object' }, render: (_, v) => [{ type: 'text', text: JSON.stringify(v) }] }, execute: action,
@@ -273,7 +253,10 @@ export function apply(ctx, config) {
       additionalProperties: false,
     },
     output: { schema: { type: 'object' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-    execute: (args, execution) => wechat.sendFile({ path: args.path, caption: args.caption, receiver: args.receiver, cwd: execution?.agent?.session?.header?.cwd }),
+    execute(args, execution) {
+      const sender = communicationFamily.snapshot({ cwd: execution?.agent?.session?.header?.cwd }).definitions[CLAWBOT_FILE];
+      return sender ? sender.execute(args, { signal: execution?.signal }) : { ok: false, code: 'communication_disabled', error: '通信工具族已停用此发送工具。' };
+    },
   }), 'newmate-wechat-send-file');
   ctx.effect(() => ctx.tools.register({
     name: 'newmate_attachment_read',
@@ -340,7 +323,11 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate', handler: async (req, res) => {
     let status = 200, body;
     try {
-      if (req.method === 'GET') body = { ok: true, ...mate.state(),pet:companionPetEvents(),initiativeStatus:mate.initiativeStatus(),interaction:mate.interaction(),agentLoop:mate.loopStatus(),question:mate.pendingQuestion(),compactionProbe:compactionProbe(),watch:mate.watchStatus(),wechat:wechat.status() };
+      if (req.method === 'GET') {
+        const s = mate.snapshot ? mate.snapshot() : mate.state();
+        const { watch: _w, ...rest } = s;
+        body = { ok: true, ...rest, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints() };
+      }
       else if (req.method === 'POST') {
         if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('请求来源无效');
         const chunks=[];let bytes=0;for await(const chunk of req){const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);bytes+=buffer.length;if(bytes>64000)throw Error('请求过大');chunks.push(buffer);}const raw=Buffer.concat(chunks).toString('utf8');
@@ -360,10 +347,7 @@ export function apply(ctx, config) {
           case 'wechat-logout':wechat.logout();body=wechat.status();break;
           case 'answer-question':body=mate.answerQuestion(input);break;
           case 'settings':body=await mate.configure(input.settings);break;
-          case 'new-thread':body=mate.createThread();break;
-          case 'select-thread':body=mate.selectThread(input.id);break;
-          case 'rename-thread':body=mate.renameThread(input.id,input.title);break;
-          case 'archive-thread':body=mate.archiveThread(input.id,input.archived);break;
+          case 'refresh-context':body=await mate.refreshContext({reason:'manual_refresh',source:'user'});break;
           case 'read':body=mate.markRead(input.id,input.focused===true,input.client,input.sequence);break;
           case 'attention':body=mate.attention(input.id,input.editing,input.client,input.sequence);break;
           case 'presence':body=mate.presence(input.focused===true,input.client,input.sequence);break;

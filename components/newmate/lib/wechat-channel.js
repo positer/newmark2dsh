@@ -647,6 +647,7 @@ export function createWechatChannel({ root, mate, log = () => {}, baseUrl = ILIN
    * reason cannot be acted on. A rate limit is a refusal rather than a silent drop, because a model
    * that is looping has to be told it is looping or it will loop again.
    */
+  const pendingReports = new Map();
   async function sendText({ text: body = '', receiver = '' } = {}) {
     const value = String(body ?? '').replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!value) return { ok: false, code: 'empty_text', error: '汇报内容为空，没有可发的东西。' };
@@ -657,20 +658,27 @@ export function createWechatChannel({ root, mate, log = () => {}, baseUrl = ILIN
     if (!to) return { ok: false, code: 'receiver_unavailable', error: '没有可用的微信接收者：先让用户给 ClawBot 发一条消息，或完成扫码登录。' };
     const now = Date.now();
     const reports = Array.isArray(state.reports) ? state.reports : [];
-    const recent = reports.filter((entry) => now - Number(entry.at || 0) < REPORT_WINDOW_MS);
+    const recent = [...reports, ...pendingReports.values()].filter((entry) => now - Number(entry.at || 0) < REPORT_WINDOW_MS);
     if (recent.length >= MAX_REPORTS_PER_HOUR) {
       const oldest = Math.min(...recent.map((entry) => Number(entry.at || 0)));
       return { ok: false, code: 'report_rate_limited', limit: MAX_REPORTS_PER_HOUR, retryAfterMs: Math.max(0, oldest + REPORT_WINDOW_MS - now), error: '一小时最多 ' + MAX_REPORTS_PER_HOUR + ' 条汇报：把几件事合成一条，或者等这个窗口过去。' };
     }
     const duplicate = recent.find((entry) => entry.text === value && now - Number(entry.at || 0) < DUPLICATE_REPORT_MS);
     if (duplicate) return { ok: false, code: 'duplicate_report', error: '十分钟内已经发过一模一样的内容，这次没有重复发送。' };
-    const sent = await ilink.sendText({ to, text: value, contextToken: (state.lastPeer && state.lastPeer.contextToken) || '' });
+    pendingReports.set(value, { at: now, text: value });
+    let sent;
+    try {
+      sent = await ilink.sendText({ to, text: value, contextToken: (state.lastPeer && state.lastPeer.contextToken) || '' });
+    } finally {
+      pendingReports.delete(value);
+    }
     if (!sent.ok) {
       state.stats.reportFailed = Number(state.stats.reportFailed || 0) + 1;
       save();
       return { ok: false, code: sent.code || 'send_failed', error: String(sent.error || sent.errmsg || ('发送失败 ret=' + sent.ret)) };
     }
-    state.reports = [...recent, { at: now, chars: value.length, text: value, messageId: sent.messageId || null }].slice(-50);
+    state.reports = [...(state.reports || []).filter(entry => now - Number(entry.at || 0) < REPORT_WINDOW_MS),
+      { at: now, chars: value.length, text: value, messageId: sent.messageId || null }].slice(-50);
     state.stats.reports = Number(state.stats.reports || 0) + 1;
     save();
     log('wechat: sent report (' + value.length + ' chars) as ' + (sent.messageId || 'no message id'));

@@ -228,8 +228,8 @@ import {
 } from './lib/contract.js';
 import { runAgentLoop } from './lib/loop.js';
 import { admitImages, visualToolContent } from './lib/visual.js';
-import { newMateContext } from '../../lib/newmate-context.js';
-import { executeOne, hasToolCatalog, readToolSchemas } from '../../lib/tool-batch.js';
+import { claimNewMateRun } from '../../lib/newmate-context.js';
+import { detectPresentation, executeOne, hasToolCatalog, probeToolCatalog, readToolSchemas } from '../../lib/tool-batch.js';
 import { JUDGE_SYSTEM_PROMPT, createLlmStreamFn, excerpt, toolCallArgumentsChecked, toolCallKey } from './lib/llm-seam.js';
 import { readCoreSelection, verifyModelAvailable } from './lib/core-model.js';
 
@@ -421,6 +421,17 @@ export function eventView(event, stats = null) {
   if (type === 'turn_end') {
     const results = Array.isArray(event?.toolResults) ? event.toolResults : [];
     return { ...base, tool_results: results.length, errors: results.filter((result) => result?.isError === true).length };
+  }
+  if (type === 'context_refreshed') {
+    return {
+      ...base,
+      reason: boundedText(event?.reason) ?? 'loop_context_near_limit',
+      before_chars: Number.isFinite(event?.before_chars) ? event.before_chars : null,
+      after_chars: Number.isFinite(event?.after_chars) ? event.after_chars : null,
+      before_tokens: Number.isFinite(event?.before_tokens) ? event.before_tokens : null,
+      after_tokens: Number.isFinite(event?.after_tokens) ? event.after_tokens : null,
+      window_tokens: Number.isFinite(event?.window_tokens) ? event.window_tokens : null,
+    };
   }
   if (type === 'agent_end') {
     return { ...base, stop_reason: boundedText(event?.stopReason) ?? '', ...(stats ? { events_kept: stats.kept, events_dropped: stats.dropped } : {}) };
@@ -687,12 +698,7 @@ export function createAgentApi({
    */
   function callScope(view, agent) {
     if (agent === undefined || agent === null) return { scope: undefined, target: 'process', presentation: 'global' };
-    let presentation = 'native';
-    try {
-      if (isFn(view?.tools?.modeFor)) presentation = view.tools.modeFor(agent) === 'ptc' ? 'ptc' : 'native';
-    } catch {
-      presentation = 'native';
-    }
+    const presentation = detectPresentation(view?.tools, agent);
     return { scope: agent, target: 'conversation', presentation };
   }
 
@@ -789,16 +795,23 @@ export function createAgentApi({
    * names, and a name outside the set is answered by `executeToolCalls` without the registry being
    * asked. A failing tool still throws, so a failure reaches the model as a failure it can adapt to.
    */
-  function buildRunTools(view, filter, signal, scope, reach, selection = readCoreSelection(view)) {
+  function buildRunTools(view, filter, signal, scope, reach, selection = readCoreSelection(view), privateTools = {}) {
     const schemasFor = (layer) => readToolSchemas(view.tools, layer);
-    const visible = schemasFor(scope);
-    const executable = new Set(schemasFor(reach).map((entry) => String(entry?.name ?? '')));
+    const scopedEntries = schemasFor(scope);
+    const reachEntries = reach === scope ? scopedEntries : schemasFor(reach);
+    // In DSH 0.2.3+, a PTC root's getAll(agent) returns only `[run_code]`, whereas the process
+    // layer (`reach === undefined`) holds the callable global registrations. Keep `scopedEntries`
+    // as the candidate source when it carries more than `[run_code]`, and fall back to
+    // `reachEntries` when `scope` collapsed to the single `run_code` PTC transport.
+    const ptcCollapsed = scope !== reach && scopedEntries.length === 1 && scopedEntries[0]?.name === 'run_code';
+    const visible = ptcCollapsed ? reachEntries : scopedEntries;
+    const executable = new Set(reachEntries.map((entry) => String(entry?.name ?? '')));
     const permitted = new Set(runToolNames(visible.map((entry) => String(entry?.name ?? '')), filter));
     const offered = [];
     const withheld = [];
     for (const entry of visible) {
       const name = String(entry?.name ?? '');
-      if (!name || !permitted.has(name)) continue;
+      if (!name || Object.hasOwn(privateTools, name) || !permitted.has(name)) continue;
       if (executable.has(name)) offered.push(entry);
       else withheld.push(name);
     }
@@ -870,11 +883,10 @@ export function createAgentApi({
     // Private tools the companion contributes to its OWN runs and nowhere else: they are not in
     // ctx.tools, so a DSH agent's catalog never lists them; the companion passes their definitions
     // here at run time and its allow list is what admits each one.
-    const privateTools = globalThis[Symbol.for('newmark.newmate.privateTools')] || {};
     const privateAllowed = (name) => {
       const allow = Array.isArray(filter?.allow) ? filter.allow : null;
       const deny = Array.isArray(filter?.deny) ? filter.deny : [];
-      return (!allow || allow.includes('*') || allow.includes(name)) && !deny.includes(name);
+      return Boolean(allow?.includes(name)) && !deny.includes(name);
     };
     for (const [name, definition] of Object.entries(privateTools)) {
       if (!definition || !privateAllowed(name) || tools.some((tool) => tool.name === name)) continue;
@@ -907,6 +919,7 @@ export function createAgentApi({
    * `ok: true` without a run having completed and answered.
    */
   async function runSend(args, exec) {
+    const runContext = claimNewMateRun();
     const tool = TOOL_SEND;
     const view = serviceView();
     const model = modelView(view);
@@ -992,9 +1005,22 @@ export function createAgentApi({
       const capability = capabilityOf(profileFor(view), 'model.request');
       return envelope({ tool, exit: EXIT_UNAVAILABLE, route: 'none', code: String(capability?.code ?? 'llm_unavailable'), error: `no model call can be made: ${capability?.reason ?? 'the llm service is not reachable'}`, extra: { model, workspace: untouchedWorkspace() } });
     }
-    if (!hasToolCatalog(view.tools) || !isFn(view.tools?.execute)) {
+    if (!isFn(view.tools?.execute)) {
       const capability = capabilityOf(profileFor(view), 'agent.run');
       return envelope({ tool, exit: EXIT_UNAVAILABLE, route: 'none', code: String(capability?.code ?? 'tools_unavailable'), error: `no run can be driven: ${capability?.reason ?? 'the tools registry is not reachable'}`, extra: { model, workspace: untouchedWorkspace() } });
+    }
+    const runCall = callScope(view, runContext?.toolScope ?? exec?.agent);
+    const runReach = dispatchScope(runCall);
+    const reachCatalog = probeToolCatalog(view.tools, runReach);
+    if (!reachCatalog.ok) {
+      return envelope({
+        tool,
+        exit: EXIT_UNAVAILABLE,
+        route: 'none',
+        code: 'tools_unavailable',
+        error: `no run can be driven: ${reachCatalog.reason || 'the tools registry is not reachable'}`,
+        extra: { model, workspace: untouchedWorkspace() },
+      });
     }
 
     /* ---- the workspace is created here, and only here ------------------------ */
@@ -1024,13 +1050,12 @@ export function createAgentApi({
     if (callerSignal && isFn(callerSignal.addEventListener)) callerSignal.addEventListener('abort', onCallerAbort, { once: true });
 
     const startedAt = Date.now();
-    const runCall = callScope(view, exec?.agent);
-    const runReach = dispatchScope(runCall);
     // The offer and its reconciliation come back together: `tools` is always a subset of the layer
     // the calls resolve in, and `withheld` names what the caller could see and the offer dropped.
-    const runSet = buildRunTools(view, toolFilter, controller.signal, runCall.scope, runReach, selection);
+    const runSet = runContext?.quietHint ? { tools: [], withheld: [] }
+      : buildRunTools(view, toolFilter, controller.signal, runCall.scope, runReach, selection, runContext?.privateTools);
     const runTools = runSet.tools;
-    const streamFn = createLlmStreamFn(view.llm, selection, { sessionId: `newmark-run-${randomUUID()}` });
+    const streamFn = createLlmStreamFn(view.llm, selection, { sessionId: `newmark-run-${randomUUID()}`, ...(runContext?.quietHint ? { maxTokens: 160 } : {}) });
     const events = [];
     /**
      * The event log, bounded twice: a count and a character budget.
@@ -1059,7 +1084,7 @@ export function createAgentApi({
        * as before. The call is guarded because a status reader is an OBSERVER: a throw from it
        * must not end a run that is otherwise healthy.
        */
-      const observer = newMateContext()?.onEvent;
+      const observer = runContext?.onEvent;
       if (typeof observer === 'function') {
         try {
           observer(view_);
@@ -1103,10 +1128,14 @@ export function createAgentApi({
         // note on `createConversation` for exactly what is and is not bounded here).
         conversation.messages.slice(),
         {
-          state: { model: selection, systemPrompt: newMateContext()?.prefix ? `${newMateContext().prefix}\n\n${JUDGE_SYSTEM_PROMPT}` : JUDGE_SYSTEM_PROMPT, messages: [], tools: runTools },
+          state: { model: selection, systemPrompt: runContext?.prefix ? `${runContext.prefix}\n\n${JUDGE_SYSTEM_PROMPT}` : JUDGE_SYSTEM_PROMPT, messages: [], tools: runTools },
           streamFn,
-          pollSteer: newMateContext()?.steer?.drain,
-          hasSteer: newMateContext()?.steer?.hasPending,
+          pollSteer: runContext?.steer?.drain,
+          hasSteer: runContext?.steer?.hasPending,
+          onContextNearLimit: runContext?.onContextNearLimit,
+          contextNearLimitChars: runContext?.contextNearLimitChars,
+          contextWindowTokens: runContext?.onContextBudget ? (verified.contextWindow || 128000) : undefined,
+          onContextBudget: runContext?.onContextBudget,
           toolExecution: 'serial',
           maxSteps: steps === 0 ? Infinity : steps,
           // THE RETRY BOUND, wired where the wire shape is known. `toolCallKey` canonicalises a

@@ -36,6 +36,8 @@
  * nothing, which is the failure this predicate exists to prevent.
  */
 
+import { safeGetTool } from '../../../lib/tool-batch.js';
+
 /** The component key the core row's `COMPONENTS` map and the config panel use. */
 export const AGENT_API_COMPONENT = 'agentApi';
 
@@ -94,7 +96,7 @@ export function agentApiPresence(tools) {
       reason: 'the object handed to agentApiPresence has no get(name) method, so it is not a tools registry',
     };
   }
-  const registered = AGENT_API_TOOLS.filter((name) => tools.get(name) !== undefined);
+  const registered = AGENT_API_TOOLS.filter((name) => safeGetTool(tools, name) !== undefined);
   const active = registered.includes(AGENT_API_PRESENCE_TOOL);
   return {
     id,

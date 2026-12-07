@@ -511,6 +511,7 @@ export function failureText(failure) {
  * the fourth attempt during an outage" indistinguishable from "succeeded immediately".
  */
 export function createLlmStreamFn(llm, selection, options = {}) {
+  const projectedMessages = new WeakMap();
   // Bind each run to its original provider/model, including later turns and retries.
   selection = Object.freeze({ ...selection });
   const retry = { ...DEFAULT_RETRY, ...(options.retry ?? {}) };
@@ -538,7 +539,10 @@ export function createLlmStreamFn(llm, selection, options = {}) {
       model,
       // Provider transport correlation only; this does not create a DSH session.
       ...(options.sessionId ? { sessionId: String(options.sessionId) } : {}),
-      messages: toRequestMessages(request.messages, { provider, model }),
+      messages: (request.messages || []).map(message => {
+        if (!projectedMessages.has(message)) projectedMessages.set(message, toRequestMessage(message, { provider, model }));
+        return projectedMessages.get(message);
+      }),
       ...(request.systemPrompt ? { system: String(request.systemPrompt) } : {}),
       ...(Array.isArray(request.tools) && request.tools.length > 0 ? { tools: request.tools } : {}),
       ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),

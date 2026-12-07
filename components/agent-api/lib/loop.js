@@ -409,6 +409,47 @@ export function applyCompaction(context, rawArguments, defaultKeep = 8) {
   return { before, after: 1 + kept.length, kept: kept.length, summaryChars: summary.length };
 }
 
+function estimateTextTokens(text = '') {
+  let tokens = 0;
+  for (const char of text) tokens += char.codePointAt(0) < 128 ? 1 / 3.5 : 1;
+  return Math.ceil(tokens);
+}
+
+function createContextMeter(tools) {
+  const cache = new WeakMap();
+  const toolsTokens = estimateTextTokens(JSON.stringify((tools || []).map(({ name, description, parameters }) => ({ name, description, parameters }))));
+  let system, systemTokens = 0, observation = null;
+  function measure(context) {
+    if (system !== context.systemPrompt) {
+      system = context.systemPrompt;
+      systemTokens = estimateTextTokens(system);
+    }
+    let chars = system?.length || 0;
+    let tokens = systemTokens + toolsTokens;
+    for (const message of context.messages) {
+      if (!cache.has(message)) {
+        const content = (message.content || []).map(block => block.type === 'image' ? { type: 'image' } : block);
+        const json = JSON.stringify({ role: message.role, content });
+        cache.set(message, { chars: json.length, tokens: estimateTextTokens(json) + 4 + content.filter(block => block.type === 'image').length * 1024 });
+      }
+      const entry = cache.get(message);
+      chars += entry.chars;
+      tokens += entry.tokens;
+    }
+    return { chars, estimate: tokens, tokens: observation ? Math.max(0, observation.tokens + tokens - observation.estimate) : tokens };
+  }
+  return {
+    measure,
+    observe(context, usage) {
+      const total = usage?.totalTokens ?? (Number.isFinite(usage?.inputTokens) && Number.isFinite(usage?.outputTokens) ? usage.inputTokens + usage.outputTokens : null);
+      if (Number.isFinite(total) && total > 0) observation = { tokens: total, estimate: measure(context).estimate };
+    },
+    reset() { observation = null; },
+  };
+}
+
+const MAX_LOOP_REFRESHES_PER_RUN = 3;
+
 async function runLoop(context, newMessages, config, signal) {
   let turns = 0;
   // Infinity is the documented "no turn cap" (agent_api_send max_steps: 0). A missing or
@@ -417,8 +458,17 @@ async function runLoop(context, newMessages, config, signal) {
   const repeatLimit =
     Number.isFinite(config.repeatLimit) && config.repeatLimit > 0 ? Math.floor(config.repeatLimit) : DEFAULT_REPEAT_LIMIT;
   const callKey = typeof config.callKey === 'function' ? config.callKey : defaultCallKey;
+  const nearLimitChars = Number.isFinite(config.contextNearLimitChars) && config.contextNearLimitChars > 0
+    ? Math.floor(config.contextNearLimitChars)
+    : 160000;
+  const windowTokens = Number.isFinite(config.contextWindowTokens) && config.contextWindowTokens > 0
+    ? config.contextWindowTokens : 0;
+  const limitTokens = Math.floor(windowTokens * 0.8);
+  const meter = typeof config.onContextNearLimit === 'function' || config.onContextBudget ? createContextMeter(context.tools) : null;
   const failures = new Map();
   let refusedLastTurn = false;
+  let refreshesThisRun = 0;
+  let lastAttemptSize = 0;
   const steer=()=>{const messages=config.pollSteer?.()||[];for(const message of messages){context.messages.push(message);newMessages.push(message);}return messages.length;};
   while (true) {
     throwIfAborted(signal);
@@ -433,11 +483,58 @@ async function runLoop(context, newMessages, config, signal) {
         return { stopReason: 'max-steps', messages: newMessages };
       }
       steer();
+      if (
+        (windowTokens > 0 || turns > 0)
+        && typeof config.onContextNearLimit === 'function'
+        && refreshesThisRun < MAX_LOOP_REFRESHES_PER_RUN
+      ) {
+        const measured = meter.measure(context);
+        const size = windowTokens ? measured.tokens : measured.chars;
+        const limit = windowTokens ? limitTokens : nearLimitChars;
+        const minGrowth = windowTokens ? Math.ceil(windowTokens * 0.05) : 8000;
+        if (size >= limit && (!refreshesThisRun || size >= lastAttemptSize + minGrowth)) {
+          refreshesThisRun += 1;
+          lastAttemptSize = size;
+          const refreshed = await config.onContextNearLimit({
+            context: { systemPrompt: context.systemPrompt, messages: context.messages.slice() },
+            turns,
+            chars: measured.chars,
+            tokens: measured.tokens,
+            windowTokens,
+            signal,
+          });
+          if (refreshed?.ok) {
+            if (typeof refreshed.systemPrompt === 'string') context.systemPrompt = refreshed.systemPrompt;
+            if (Array.isArray(refreshed.messages) && refreshed.messages.length > 0) {
+              context.messages = refreshed.messages.slice();
+            }
+            meter.reset();
+            const after = meter.measure(context);
+            lastAttemptSize = windowTokens ? after.tokens : after.chars;
+            await emit(config, {
+              type: 'context_refreshed',
+              turn: turns,
+              reason: String(refreshed.reason || 'loop_context_near_limit'),
+              before_chars: measured.chars,
+              after_chars: after.chars,
+              before_tokens: measured.tokens,
+              after_tokens: after.tokens,
+              window_tokens: windowTokens,
+            });
+          }
+        }
+      }
+      steer();
       turns += 1;
       await emit(config, { type: 'turn_start', turn: turns });
 
       const assistant = await streamAssistantResponse(context, config, signal);
       context.messages.push(assistant);
+      if (meter && windowTokens) {
+        meter.observe(context, assistant.usage);
+        const { tokens } = meter.measure(context);
+        config.onContextBudget?.({ tokens, windowTokens, thresholdTokens: limitTokens });
+      }
       newMessages.push(assistant);
 
       if (assistant.stopReason === 'error' || assistant.stopReason === 'aborted') {
@@ -479,7 +576,7 @@ async function runLoop(context, newMessages, config, signal) {
         // published as normal tool events, so a receipt shows the decision like any other call.
         const compacted = new Map();
         for (const entry of keyed) {
-          if (entry.refused || entry.call.name !== 'compact_context') continue;
+          if (entry.refused || entry.call.name !== 'compact_context' || !context.tools.some(tool => tool.name === entry.call.name)) continue;
           await emit(config, { type: 'tool_execution_start', turn: turns, toolCallId: entry.call.id, toolName: entry.call.name, arguments: entry.call.arguments });
           const applied = applyCompaction(context, entry.call.arguments);
           const content = JSON.stringify(applied ? { ok: true, compacted: true, ...applied } : { ok: false, error: 'summary is required' });

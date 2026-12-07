@@ -550,21 +550,37 @@ function buildExcerpt(content, terms, max = EXCERPT_CHARS) {
   return `${start > 0 ? '…' : ''}${window}${start + max < content.length ? '…' : ''}`;
 }
 
+const RAG_STOP_TERMS = new Set([
+  '一下', '我们', '这个', '那个', '可以', '需要', '怎么', '什么', '没有', '已经',
+  '就是', '还是', '但是', '如果', '因为', '所以', '帮我', '请问', '觉得', '继续',
+  '刚才', '刚刚', '之前', '上次', '前面', '整理', '确认', '顺便', '处理', '问题',
+  '一个', '一些', '这里', '那里', '现在', '时候', '看看', '工作', '方案', '内容',
+  '今天', '明天', '昨天', '哪里', '怎么了', '什么样',
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'have', 'will', 'what', 'when',
+]);
+const RAG_DIVERSITY_FLOOR = 0.12;
+
 /** Score one component field-by-field; `#` counts matches, an exact hit doubles. */
-function scoreComponent(fields, normalizedQuery, terms) {
+function scoreComponent(fields, normalizedQuery, terms, termWeights = null) {
   let score = 0;
   const matched = [];
+  const matchedTerms = [];
   for (const field of ['name', 'tags', 'description', 'content']) {
     const value = fields[field];
     if (!value) continue;
     const exact = normalizedQuery.length > 1 && value.includes(normalizedQuery);
-    let hits = 0;
-    for (const term of terms) if (value.includes(term)) hits += 1;
-    if (!exact && !hits) continue;
-    score += (exact ? FIELD_WEIGHTS[field] * 2 : 0) + hits * FIELD_WEIGHTS[field];
+    let weightedHits = 0;
+    for (const term of terms) {
+      if (!value.includes(term)) continue;
+      const w = termWeights ? (termWeights.get(term) ?? 1) : 1;
+      weightedHits += w;
+      if (!matchedTerms.includes(term)) matchedTerms.push(term);
+    }
+    if (!exact && !weightedHits) continue;
+    score += (exact ? FIELD_WEIGHTS[field] * 2 : 0) + weightedHits * FIELD_WEIGHTS[field];
     matched.push(field);
   }
-  return { score, matched };
+  return { score, matched, matchedTerms };
 }
 
 function notFoundError(selector) {
@@ -2038,6 +2054,40 @@ export class MemoryLabStore {
     }
     this.#ragIndex.refresh(this.root, [...files.values()].map(({ file }) => file).filter(Boolean));
     const hits = this.#ragIndex.matching(normalizedQuery, terms);
+
+    // Compute corpus-aware IDF + conversational-stopword weights for RAG mode
+    const termWeights = new Map();
+    const docFreq = new Map();
+    const hasSpecificTerm = terms.some((t) => !RAG_STOP_TERMS.has(t));
+    const totalDocs = Math.max(1, files.size);
+    const metaCache = new Map();
+    for (const { component, file } of files.values()) {
+      const document = this.#ragIndex.get(file);
+      if (!document || !document.passages.length) continue;
+      const tags = sortedUnique(component.tags);
+      const tagPaths = component.tagPaths || [];
+      const relatedTags = sortedUnique([...tags, ...tagPaths.flat()]);
+      const aliases = relatedTags.flatMap((tag) => index.tags[tag]?.aliases ?? []);
+      const metaFields = {
+        name: `${component.name || ''} ${component.slug}`.toLowerCase(),
+        tags: [...relatedTags, ...aliases].join(' ').toLowerCase(),
+        description: String(component.description || '').toLowerCase(),
+      };
+      const hitPassages = hits.get(file) || [];
+      metaCache.set(component.slug, { tags, tagPaths, metaFields, document, hitPassages });
+      for (const term of terms) {
+        const inMeta = metaFields.name.includes(term) || metaFields.tags.includes(term) || metaFields.description.includes(term);
+        const inBody = hitPassages.some((p) => p.lower.includes(term));
+        if (inMeta || inBody) docFreq.set(term, (docFreq.get(term) || 0) + 1);
+      }
+    }
+    for (const term of terms) {
+      const df = docFreq.get(term) || 0;
+      const idf = Math.log(1 + totalDocs / (1 + df));
+      const stopFactor = hasSpecificTerm && RAG_STOP_TERMS.has(term) ? 0.15 : 1;
+      termWeights.set(term, Math.max(0.05, idf * stopFactor));
+    }
+
     const candidates = [], missingCore = [];
     let scanned = 0;
     for (const { component, file } of files.values()) {
@@ -2048,26 +2098,22 @@ export class MemoryLabStore {
       }
       scanned += document.chars;
       if (!document.passages.length) continue;
-      const tags = sortedUnique(component.tags);
-      const tagPaths = component.tagPaths || [];
-      const relatedTags = sortedUnique([...tags, ...tagPaths.flat()]);
-      const aliases = relatedTags.flatMap((tag) => index.tags[tag]?.aliases ?? []);
-      const metadata = scoreComponent({
-        name: `${component.name || ''} ${component.slug}`.toLowerCase(),
-        tags: [...relatedTags, ...aliases].join(' ').toLowerCase(),
-        description: String(component.description || '').toLowerCase(),
-      }, normalizedQuery, terms);
-      const ranked = (hits.get(file) || []).map((passage) => ({
-        passage,
-        score: scoreComponent({ content: passage.lower }, normalizedQuery, terms).score,
-      })).filter(({ score }) => score > 0)
+      const cached = metaCache.get(component.slug);
+      const tags = cached.tags;
+      const tagPaths = cached.tagPaths;
+      const metadata = scoreComponent(cached.metaFields, normalizedQuery, terms, termWeights);
+      const ranked = cached.hitPassages.map((passage) => {
+        const scored = scoreComponent({ content: passage.lower }, normalizedQuery, terms, termWeights);
+        return { passage, score: scored.score, matchedTerms: scored.matchedTerms };
+      }).filter(({ score }) => score > 0)
         .sort((a, b) => b.score - a.score || a.passage.start - b.passage.start);
-      if (!ranked.length && metadata.score) ranked.push({ passage: document.passages[0], score: 0 });
+      if (!ranked.length && metadata.score) ranked.push({ passage: document.passages[0], score: 0, matchedTerms: [] });
       const selected = [];
-      for (const { passage, score } of ranked) {
+      for (const { passage, score, matchedTerms } of ranked) {
         if (selected.some((other) => other.start < passage.start + passage.excerpt.length
           && passage.start < other.start + other.excerpt.length)) continue;
         selected.push(passage);
+        const unionTerms = sortedUnique([...metadata.matchedTerms, ...matchedTerms]);
         candidates.push({
           slug: component.slug,
           name: component.name,
@@ -2075,6 +2121,7 @@ export class MemoryLabStore {
           tags,
           score: metadata.score + 3 * score,
           matched: score ? [...metadata.matched, 'content'] : metadata.matched,
+          matchedTerms: unionTerms,
           excerpt: passage.excerpt,
           source: { path: document.sourcePath, start: passage.start, tagPaths },
           updatedAt: component.updatedAt,
@@ -2159,29 +2206,84 @@ export class MemoryLabStore {
     let usedChars = 0;
     let stopReason = null;
 
-    for (let position = 0; position < candidates.length; position += 1) {
-      const candidate = candidates[position];
-      if (matches.length >= limit) {
-        stopReason = stopReason || 'limit';
-        break;
+    if (rag) {
+      // Multi-topic RAG selection: diversify across slugs first (1 passage per distinct slug),
+      // then take additional passages from qualifying slugs while still guarding weak matches.
+      const coveredTerms = new Set();
+      const nonStopQueryTerms = new Set(terms.filter((t) => !RAG_STOP_TERMS.has(t)));
+      const remainingPool = candidates.slice();
+      const deferred = [];
+      const pickedKeys = new Set();
+      const seenSlugs = new Set();
+      const tryAdd = (candidate) => {
+        if (matches.length >= limit) { stopReason = stopReason || 'limit'; return 'stop'; }
+        const candTerms = Array.isArray(candidate.matchedTerms) ? candidate.matchedTerms : [];
+        if (nonStopQueryTerms.size > 0 && !candTerms.some((t) => nonStopQueryTerms.has(t))) return 'weak';
+        const addsUncoveredTerm = candTerms.some((t) => (nonStopQueryTerms.size ? nonStopQueryTerms.has(t) : true) && !coveredTerms.has(t));
+        const threshold = addsUncoveredTerm ? best * RAG_DIVERSITY_FLOOR : best * WEAK_MATCH_FLOOR;
+        if (matches.length > 0 && candidate.score < threshold) return 'weak';
+        const remaining = maxChars - usedChars;
+        if (remaining < MIN_EXCERPT_BUDGET) { stopReason = stopReason || 'chars'; return 'stop'; }
+        const excerpt = candidate.excerpt.slice(0, remaining);
+        usedChars += excerpt.length;
+        const key = `${candidate.slug}:${candidate.source?.start ?? 0}`;
+        pickedKeys.add(key);
+        for (const t of candTerms) coveredTerms.add(t);
+        matches.push({
+          ...candidate,
+          excerpt,
+          source: { ...candidate.source, end: candidate.source.start + excerpt.length },
+        });
+        return 'added';
+      };
+
+      // Pass 1: top passage per unique slug
+      for (const candidate of remainingPool) {
+        if (seenSlugs.has(candidate.slug)) { deferred.push(candidate); continue; }
+        const status = tryAdd(candidate);
+        if (status === 'added') seenSlugs.add(candidate.slug);
+        else if (status === 'weak') deferred.push(candidate);
+        else if (status === 'stop') break;
       }
-      if (matches.length > 0 && candidate.score < best * WEAK_MATCH_FLOOR) {
-        stopReason = stopReason || 'floor';
-        for (let rest = position; rest < candidates.length; rest += 1) droppedByFloor.push(candidates[rest].slug);
-        break;
+      // Pass 2: fill remaining limit with extra passages or weaker uncovered-term candidates above floor
+      if (!stopReason) {
+        for (const candidate of deferred) {
+          const key = `${candidate.slug}:${candidate.source?.start ?? 0}`;
+          if (pickedKeys.has(key)) continue;
+          const status = tryAdd(candidate);
+          if (status === 'stop') break;
+        }
       }
-      const remaining = maxChars - usedChars;
-      if (remaining < MIN_EXCERPT_BUDGET) {
-        stopReason = stopReason || 'chars';
-        break;
+      for (const candidate of candidates) {
+        const key = `${candidate.slug}:${candidate.source?.start ?? 0}`;
+        if (pickedKeys.has(key)) continue;
+        if (candidate.score < best * WEAK_MATCH_FLOOR) droppedByFloor.push(candidate.slug);
       }
-      const excerpt = candidate.excerpt.slice(0, remaining);
-      usedChars += excerpt.length;
-      matches.push({
-        ...candidate,
-        excerpt,
-        ...(rag && { source: { ...candidate.source, end: candidate.source.start + excerpt.length } }),
-      });
+      if (!stopReason && droppedByFloor.length > 0 && matches.length < limit) stopReason = 'floor';
+    } else {
+      for (let position = 0; position < candidates.length; position += 1) {
+        const candidate = candidates[position];
+        if (matches.length >= limit) {
+          stopReason = stopReason || 'limit';
+          break;
+        }
+        if (matches.length > 0 && candidate.score < best * WEAK_MATCH_FLOOR) {
+          stopReason = stopReason || 'floor';
+          for (let rest = position; rest < candidates.length; rest += 1) droppedByFloor.push(candidates[rest].slug);
+          break;
+        }
+        const remaining = maxChars - usedChars;
+        if (remaining < MIN_EXCERPT_BUDGET) {
+          stopReason = stopReason || 'chars';
+          break;
+        }
+        const excerpt = candidate.excerpt.slice(0, remaining);
+        usedChars += excerpt.length;
+        matches.push({
+          ...candidate,
+          excerpt,
+        });
+      }
     }
 
     const stoppedEarly = stopReason !== null;
