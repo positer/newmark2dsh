@@ -114,6 +114,8 @@ export const WEAK_MATCH_FLOOR = 0.35;
 
 /** Excerpt window returned per match. */
 export const EXCERPT_CHARS = 240;
+const RAG_PASSAGE_CHARS = 1000;
+const RAG_PASSAGE_OVERLAP = 160;
 
 /** A match is not started when fewer than this many excerpt characters remain. */
 export const MIN_EXCERPT_BUDGET = 200;
@@ -564,6 +566,24 @@ function scoreComponent(fields, normalizedQuery, terms) {
     matched.push(field);
   }
   return { score, matched };
+}
+
+/** Rank overlapping source passages so matches far down a Markdown file retain their context. */
+function bestMemoryPassage(content, normalizedQuery, terms) {
+  let best;
+  for (let start = 0; start < content.length;) {
+    let end = Math.min(start + RAG_PASSAGE_CHARS, content.length);
+    if (end < content.length) {
+      const paragraph = content.lastIndexOf('\n', end - 1);
+      if (paragraph > start + RAG_PASSAGE_CHARS / 2) end = paragraph + 1;
+    }
+    const excerpt = content.slice(start, end);
+    const { score } = scoreComponent({ content: excerpt.toLowerCase() }, normalizedQuery, terms);
+    if (!best || score > best.score) best = { start, excerpt, score };
+    if (end === content.length) break;
+    start = end - RAG_PASSAGE_OVERLAP;
+  }
+  return best || { start: 0, excerpt: '', score: 0 };
 }
 
 function notFoundError(selector) {
@@ -2035,6 +2055,8 @@ export class MemoryLabStore {
   query(input = {}) {
     const text = String((input && input.query) === undefined || (input && input.query) === null ? '' : input.query).trim();
     if (!text) throw new MemoryLabStoreError('INVALID_QUERY', 'A Memory Lab query string is required.');
+    const rag = input.mode === 'rag';
+    if (rag && text.length > 1000) throw new MemoryLabStoreError('INVALID_QUERY', 'A RAG query may contain at most 1000 characters.');
     const limit = clampInt(input && input.limit, DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT);
     const maxChars = clampInt(input && input.maxChars, DEFAULT_MAX_CHARS, MIN_MAX_CHARS, MAX_MAX_CHARS);
 
@@ -2054,10 +2076,15 @@ export class MemoryLabStore {
       if (seen.has(component.slug)) continue;
       seen.add(component.slug);
       let raw = '';
+      let sourcePath;
       try {
-        const content = readTextOrNull(this.resolveComponentFile(component));
+        const file = this.resolveComponentFile(component);
+        const content = readTextOrNull(file);
         if (content === null) missingCore.push(component.slug);
-        else raw = content;
+        else {
+          raw = content;
+          if (rag) sourcePath = path.relative(this.root, file).split(path.sep).join('/');
+        }
       } catch {
         missingCore.push(component.slug);
       }
@@ -2070,16 +2097,21 @@ export class MemoryLabStore {
         description: String(component.description || '').toLowerCase(),
         content: content.toLowerCase(),
       };
-      const { score, matched } = scoreComponent(fields, normalizedQuery, terms);
-      if (score <= 0) continue;
+      const passage = rag ? bestMemoryPassage(content, normalizedQuery, terms) : null;
+      const { score, matched } = scoreComponent(
+        passage ? { ...fields, content: '' } : fields, normalizedQuery, terms,
+      );
+      const passageScore = passage?.score ?? 0;
+      if (score + passageScore <= 0 || (rag && !passage.excerpt)) continue;
       candidates.push({
         slug: component.slug,
         name: component.name,
         description: component.description,
         tags: sortedUnique(component.tags),
-        score,
-        matched,
-        excerpt: buildExcerpt(content, terms),
+        score: score + (rag ? 3 * passageScore : 0),
+        matched: passageScore ? [...matched, 'content'] : matched,
+        excerpt: passage ? passage.excerpt : buildExcerpt(content, terms),
+        ...(rag && { source: { path: sourcePath, start: passage.start, tagPaths: component.tagPaths || [] } }),
         updatedAt: component.updatedAt,
       });
     }
@@ -2113,7 +2145,11 @@ export class MemoryLabStore {
       }
       const excerpt = candidate.excerpt.slice(0, remaining);
       usedChars += excerpt.length;
-      matches.push({ ...candidate, excerpt });
+      matches.push({
+        ...candidate,
+        excerpt,
+        ...(rag && { source: { ...candidate.source, end: candidate.source.start + excerpt.length } }),
+      });
     }
 
     const stoppedEarly = stopReason !== null;
@@ -2127,7 +2163,9 @@ export class MemoryLabStore {
         score: match.score,
         matched: match.matched,
         excerpt: match.excerpt,
+        ...(rag && { source: match.source }),
       })),
+      ...(rag && { mode: 'rag' }),
       scanned,
       truncated,
       budget: {

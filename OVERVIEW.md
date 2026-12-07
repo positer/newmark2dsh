@@ -1,5 +1,9 @@
 # Package overview
 
+## 0.3.95
+
+Windows 官方 DSH CU 复用原生环绕特效，插件桌面工具要求显式虚拟桌面。MemoryLab 树记忆提供本地 RAG 段落检索及来源坐标。
+
 0.3.20 packages five independently configurable DSH components. The core composes local entries; separate component dependencies are unnecessary.
 
 | Path | Purpose |

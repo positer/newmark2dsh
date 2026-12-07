@@ -3883,6 +3883,7 @@ let linuxRequestQueue = Promise.resolve();
 async function dispatchLinuxDesktop(action, options) {
   const native = await linuxDesktop({ ...options, action });
   if (!native.legacy_real_dispatch) return native;
+  if (options.virtualDesktopOnly) return failure(action, 'virtual_desktop_required', 'The session must own a private X11 display.');
   return await dispatchComputerUse(action, options);
 }
 

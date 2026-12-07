@@ -5655,9 +5655,19 @@ async function dispatchComputerUse(action, options) {
    * fall through to the refusals they already had.
    */
   const hiddenRoute = hiddenRouteActive(options);
+  if (options.virtualDesktopOnly && !hiddenRoute) {
+    return failure(action, 'virtual_desktop_required', 'This session must own a running hidden desktop.', {
+      action_applied: false, fallback_to_real_delivery: false,
+    });
+  }
   if (hiddenRoute) {
     const routed = await hiddenDesktopAction(action, options, mode, header, hiddenRoute);
     if (routed) return routed;
+  }
+  if (options.virtualDesktopOnly) {
+    return failure(action, 'unsupported_virtual_desktop_action', 'The hidden desktop does not support this action.', {
+      action_applied: false, fallback_to_real_delivery: false,
+    });
   }
 
   if (action === 'observe') return await observeAction(action, options, mode, header);

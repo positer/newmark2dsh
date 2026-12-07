@@ -137,7 +137,7 @@ function backendOptions(args) {
   return translated;
 }
 
-export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {}) {
+export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtualDesktopOnly = false } = {}) {
   /**
    * The bundle's failure log, from the shared root rule.
    *
@@ -273,7 +273,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {})
   async function runBackend(backend, options) {
     let raw;
     try {
-      raw = await backend.runComputerUse({ ...options, userRoot: root });
+      raw = await backend.runComputerUse({ ...options, userRoot: root, virtualDesktopOnly });
     } catch (error) {
       failures.record({
         where: 'computeruse/backend',
@@ -324,7 +324,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {})
 
     /** The two model-facing tools, bundled with this component. */
     tools() {
-      return [
+      const definitions = [
         {
           name: 'computer_use',
           /**
@@ -427,6 +427,11 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {})
               shortcuts: CU_SHORTCUTS.map((entry) => ({ ...entry })),
             };
             if(args?.desktop==='space'&&process.platform!=='darwin')return{ok:false,code:'unsupported_space_platform',error_code:'unsupported_space_platform',action_applied:false,error:'Mission Control Space requires macOS; no other desktop route is used'};
+            const caller = computerUseOwner(execution);
+            if (virtualDesktopOnly && !caller && action !== 'mode_report') {
+              return { ok: false, action, code: 'virtual_desktop_owner_required', action_applied: false,
+                error: 'A DSH session is required to own a virtual desktop.' };
+            }
             const backend = await loadBackend();
             if (!backend) return UNAVAILABLE(action);
             /**
@@ -436,7 +441,6 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {})
              */
             const translated = backendOptions(args);
             // Host-provided agent identity is authoritative, not a model-chosen owner label.
-            const caller = computerUseOwner(execution);
             const result = await runBackend(backend, {
               ...translated,
               imageDir: captionDir,
@@ -492,6 +496,46 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs } = {})
           },
         },
       ];
+      if (!virtualDesktopOnly) return definitions;
+
+      const [desktopTool] = definitions;
+      const virtualDesktop = process.platform === 'darwin' ? 'space' : 'hidden';
+      const actions = ['takeover_start', 'takeover_stop', 'mode_report',
+        'app_list', 'app_observe', 'app_activate', 'app_click', 'app_type', 'app_scroll', 'app_key'];
+      const virtualParameters = ['window_handle', 'app_target', 'x', 'y', 'button', 'text', 'key',
+        'scroll_x', 'scroll_y', 'format', 'capture_max_width', 'capture_max_height'];
+      virtualParameters.push(...(virtualDesktop === 'hidden' ? ['launch']
+        : ['target_id', 'input_channel', 'observation_channel', 'cross_check', 'activate_for_observation']));
+      return [{
+        ...desktopTool,
+        description: 'Newmark virtual-desktop Computer Use. Use official DSH Computer Use for the physical desktop. '
+          + `Start with takeover_start, mouse_mode:"virtual" and desktop:"${virtualDesktop}". `
+          + 'On macOS, supply the fresh window_handle from the intended Mission Control Space. '
+          + 'Use app_list, app_observe, app_activate, app_click, app_type, app_scroll or app_key on the same session. '
+          + 'Use app_observe with format:"png" for screenshots. Always release your virtual lease with takeover_stop.',
+        parameters: {
+          ...desktopTool.parameters,
+          properties: {
+            ...Object.fromEntries(virtualParameters.map((name) => [name, desktopTool.parameters.properties[name]])),
+            action: { type: 'string', enum: actions },
+            button: { type: 'string', enum: ['left', 'right'] },
+            desktop: { type: 'string', enum: [virtualDesktop], description: 'Required on takeover_start.' },
+            mouse_mode: { type: 'string', enum: ['virtual'] },
+          },
+          required: ['action'],
+        },
+        execute(args, execution) {
+          const action = args?.action;
+          if (!actions.includes(action) || (args.mouse_mode && args.mouse_mode !== 'virtual')
+            || (args.desktop && args.desktop !== virtualDesktop)
+            || (action === 'takeover_start' && (args.desktop !== virtualDesktop || args.mouse_mode !== 'virtual'))) {
+            return { ok: false, action, code: 'virtual_desktop_required', action_applied: false,
+              error: `Start a ${virtualDesktop} virtual desktop explicitly. Use official DSH CU for the physical desktop.` };
+          }
+          const params = Object.fromEntries(virtualParameters.filter((key) => Object.hasOwn(args, key)).map((key) => [key, args[key]]));
+          return desktopTool.execute({ ...params, action, desktop: args.desktop, mouse_mode: 'virtual' }, execution);
+        },
+      }];
     },
   };
 }

@@ -2733,7 +2733,7 @@ function readPageGlobals() {
         const CONFIG_COMPONENTS = [
           { key: 'core', name: 'Newmark Core', role: 'shared user store, page snapshot', switchable: false },
           { key: 'memoryLab', name: 'MemoryLab', role: 'durable memory, nine memory_lab_* tools, sidebar renderer', switchable: true, mounted: 'store mounted', absent: 'not loaded' },
-          { key: 'computerUse', name: 'ComputerUse', role: '21 computer_use actions, native screen-wide takeover stroke', switchable: true },
+          { key: 'computerUse', name: 'ComputerUse', role: 'Virtual desktop controls', switchable: true },
           { key: 'agentApi', name: 'Agent API', role: '标准化的 Agent 调用接口：信封、错误分级、只读状态与 agent run', switchable: true, mounted: 'interface mounted', absent: 'not loaded' },
           { key: 'newMate', name: 'NewMate', role: 'MemoryLab 驱动的陪伴内核、持久任务与低成本文件测量', switchable: true, mounted: 'kernel mounted', absent: 'not loaded' },
           { key: 'heartBeat', name: 'heartBeat', role: 'DSH 全局重启与重启后向当前对话 / NewMate 投递任务', switchable: true, mounted: 'restart delivery mounted', absent: 'not loaded' },

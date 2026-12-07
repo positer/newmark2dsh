@@ -56,6 +56,7 @@ import { RELEASE_AGE_KEY, SELF_PACKAGE, ensureSelfExemption, locateProfileDir } 
 import { durableState } from './lib/durable-state.js';
 import { AUTO_UPDATE_DELAY_MS, readAutoUpdateState, runAutoUpdate } from './lib/auto-update.js';
 import { causeChain, createErrorLog, describeError } from './lib/errors.js';
+import { installOfficialCuOverlay } from './components/computeruse/lib/official-cu-overlay.js';
 import {
   MODEL_ID_FIELD,
   enumerateModelCatalog,
@@ -252,6 +253,7 @@ const COMPONENT_GLOBALS = {
 };
 
 export function apply(ctx, config) {
+  if (process.platform === 'win32') installOfficialCuOverlay(ctx);
   const root = resolveRoot(config);
   const restart = () => {
     if (!service.heartBeat) throw Error('heartBeat 组件未启用，无法交托更新后重启任务');

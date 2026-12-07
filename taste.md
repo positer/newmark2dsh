@@ -1,5 +1,9 @@
 # Release engineering conventions
 
+## 桌面路由与记忆引用
+
+桌面路由由宿主会话绑定。环绕效果跟随官方 CU 生命周期。记忆引用使用源 Markdown 的相对路径及字符区间。
+
 - Keep runtime bytes synchronized with the accepted development package. Change product code in the development workspace, with appropriate verification, before publishing.
 - Keep the bundle self-contained and component versions aligned. The core loads components through local paths; no separate component dependency is required.
 - NewMate previews are read-only. Contour state reflects visible preview windows, animations are reversible, and size preferences load before the first displayed frame.

@@ -80,15 +80,15 @@ export const NEWMATE_RUN_TOOLS = Object.freeze([
   'memory_lab_update', 'memory_lab_reindex', 'memory_lab_tag_review', 'memory_lab_tag_apply',
   'shortMemory_add', 'shortMemory_recall', 'shortMemory_where', 'shortMemory_size',
   'newmate_todo_add', 'newmate_todo_list', 'newmate_todo_cancel',
-  'computer_use', 'screen_capture', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'compact_context', 'newmate_task',
+  'computer_use', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'compact_context', 'newmate_task',
   'newmate_wechat_send_file', 'newmate_wechat_send_text', 'newmate_attachment_read',
   'newmate_conversation_list', 'newmate_conversation_new', 'newmate_conversation_send', 'newmate_conversation_read',
   'newmate_session_list', 'newmate_session_read', 'newmate_session_refresh', 'newmate_session_resume',
   CORE_MEMORY_TOOL_NAME, NEWMATE_INTERIM_TOOL,
 ]);
 
-/** The two ComputerUse tools, and the owner label every NewMate lease carries. */
-export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use', 'screen_capture']);
+/** The virtual desktop tool and the owner label every NewMate lease carries. */
+export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use']);
 /**
  * The group members a PERSON must have asked for: a desktop takeover and a web lookup are both
  * actions against the outside world, not background bookkeeping. A run constructor withholds
@@ -387,7 +387,6 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * call `takeover_stop` itself, and this is the runtime half that does not depend on the model
    * remembering: the same owner label the run bound, so it is the run's own lease or nothing.
    *
-   * Both modes are asked because one call releases one slot, and a run may have used either.
    * The stop is a no-op when no lease is held, a refusal when another owner holds it (that
    * owner's lease is untouched), and it is bounded: a wedged backend must not hold the queue.
    * The clock that settles the run is started after this, so the live view says 'releasing'
@@ -400,18 +399,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const timer = setTimeout(() => controller.abort(), NEWMATE_CU_RELEASE_TIMEOUT_MS);
     timer.unref?.();
     try {
-      for (const mouse_mode of ['real', 'virtual']) {
-        try {
-          await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
-            callId: `newmate-release:${taskId}:${mouse_mode}`,
-            name: 'computer_use',
-            arguments: { action: 'takeover_stop', mouse_mode },
-            signal: controller.signal,
-          }));
-        } catch (error) {
-          failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message), fields: { mouseMode: mouse_mode } });
-        }
-      }
+      await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
+        callId: `newmate-release:${taskId}:virtual`,
+        name: 'computer_use',
+        arguments: { action: 'takeover_stop', mouse_mode: 'virtual' },
+        signal: controller.signal,
+      }));
+    } catch (error) {
+      failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message) });
     } finally {
       clearTimeout(timer);
       live.cleaned();

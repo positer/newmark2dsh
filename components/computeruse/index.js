@@ -53,7 +53,7 @@ export function apply(ctx, config) {
   const root = resolveRoot(config);
   const leaseTtlMs = Number.isFinite(config?.leaseTtlMs) && config.leaseTtlMs > 0 ? Math.floor(config.leaseTtlMs) : 120000;
 
-  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs });
+  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs, virtualDesktopOnly: true });
   const menuTheme = process.platform === 'win32' ? installMenuThemeBridge(ctx, root) : null;
 
   const definitions = computeruse.tools();

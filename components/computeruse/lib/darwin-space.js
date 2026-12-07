@@ -14,6 +14,9 @@ export function createSpaceDispatch(dispatch){
  const bindings=new Map();
  return{async run(input){
   const owner=String(input.ownerId||''),bound=bindings.get(owner),space=wantsSpace(input)||Boolean(bound),request={...input};
+  if (input.virtualDesktopOnly && input.action !== 'takeover_start' && !bound) {
+    return {ok:false,error_code:'virtual_desktop_required',error:'This session must bind a Mission Control Space window first.',action_applied:false};
+  }
   if(space){request.spaceMode=true;request.windowHandle||=bound;if(bound&&request.windowHandle!==bound)return{ok:false,error_code:'space_target_mismatch',action_applied:false};const refusal=validateSpaceRequest({...request,mouseMode:'virtual'});if(refusal)return refusal;}
   const result=await dispatch(request);
   if(result.ok&&input.action==='takeover_start'&&space)bindings.set(owner,request.windowHandle);
