@@ -96,3 +96,7 @@ README.md 是面向首次访问者的 GitHub 产品首页。后续更新必须�
 ## 2026-10-14 CHANGELOG 本地归档约束
 
 历史 CHANGELOG 归入按时间戳命名的 archive/ 子目录，archive/ 必须保持 Git 忽略且无已跟踪文件；添加忽略规则不会自动取消旧文件跟踪，须核对 git ls-files。归档先核对原文及散列，再从公开根目录移除。README 的版本历史统一链接 GitHub Releases，不链接忽略的 archive/ 或已移除的 main/CHANGELOG 文件。旧格式约束中要求公开 CHANGELOG 的部分由本节取代；既有标签与 Git 历史不改写。
+
+## NewMate 静默协议
+
+模型静默使用显式的 `reply:false`。空流和冲突协议保留失败语义；任务完成、新消息和通信出口分别依据相应回执，重复待办静默完成后仍继续排期。

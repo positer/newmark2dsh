@@ -83,3 +83,7 @@ Published to npm as 0.3.19 from tag v0.3.19 (publish run 39440904853): registry 
 NewMate's initialization payload now carries four things in one system prefix: the persona (`NEWMATE_PERSONA`), the complete MemoryLab tag tree (every tag plus each memory node's slug/name/tags, no bodies), every short-memory row with its own expiry flag, and the schema of the run tool group. The tool group is the run allow list resolved against the live registry — a read-only projection that executes nothing — so plugin-provided tools are described by their registered schema and any group name the current exposure lacks is reported in `toolsMissing` instead of being offered. The per-turn prompt keeps only time, task, history and output protocols. Measured prefix: 24,626 characters (14,438 at 0.3.19).
 
 Published to npm as 0.3.20 from tag v0.3.20; the package content is the release tree and this branch keeps its public documentation policy (archived changelogs, version history in GitHub Releases).
+
+## NewMate 静默结算
+
+NewMate 的 `components/newmate/lib/reply-format.js` 解析模型的 `reply:false`，`components/newmate/component.js` 写入完成回执并推进重复待办，`components/newmate/lib/wechat-channel.js` 据此结清微信入站请求。

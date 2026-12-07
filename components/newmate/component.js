@@ -43,14 +43,10 @@ export const UNIFIED_THREAD_ID = 'default';
  * One run's answer as {rich, plain}. The envelope's own text/plain win; a model that answered with
  * anything else still yields a displayable rich reply and a derived plain one.
  */
-const readReply = (envelope, automatic) => {
+const readReply = (envelope) => {
   const structured = envelope?.result?.structured;
-  if (structured && typeof structured.text === 'string') {
-    const rich = structured.text.trim();
-    const plain = typeof structured.plain === 'string' && structured.plain.trim() ? structured.plain.trim() : toPlain(rich);
-    return { rich, plain, notify: typeof structured.notify === 'boolean' ? structured.notify : undefined, topic: typeof structured.topic === 'string' ? structured.topic : undefined, brief: typeof structured.brief === 'string' ? structured.brief.trim() : undefined, protocol: true };
-  }
-  return normalizeReply(envelope?.result?.output, { automatic });
+  return normalizeReply(typeof structured?.text === 'string' || structured?.reply === false
+    ? structured : envelope?.result?.output);
 };
 
 const localStamp = (ms) => {
@@ -509,7 +505,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if(blocker){defer(item,blocker);return;}
     if(item.mode==='conversation'){
       const claimedTodo=state.todos.find(t=>t.id===item.id);if(claimedTodo){delete claimedTodo.deferred;delete claimedTodo.retryAfter;}
-      thread();const destination=UNIFIED_THREAD_ID,id=todoMessageId(item.id);
+      thread();
+      const destination = UNIFIED_THREAD_ID;
+      const id = item.repeat ? `${todoMessageId(item.id)}:${item.activateAt}` : todoMessageId(item.id);
       store.change(s=>{const t=s.todos.find(t=>t.id===item.id);if(t?.status!=='pending')return;if(!s.tasks.some(task=>task.id===id))s.tasks.push({id,todoId:item.id,kind:'todo_activation',prompt:item.content,destination:'newmate',threadId:destination,status:'pending',created:now(),...(item.origin?.startsWith('dsh-session:')?{origin:item.origin.slice('dsh-session:'.length)}:{})});Object.assign(t,{status:'activated',activatedAt:now(),taskId:id,threadId:destination});});
       return;
     }
@@ -666,6 +664,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * to summarise must not end up answering something typed into it).
      */
     const forcedProactive=task.kind==='forced_proactive',automatic=task.kind==='measurement'||task.kind==='self_activation'||forcedProactive,delegated=task.kind==='todo_activation',unsolicited=task.kind!=='chat'&&!delegated;activeAutomatic=automatic||delegated;
+    let noReply = false;
     /**
      * A delegation is SOLICITED: the user asked for that turn at that time, so the 240-character /
      * no-list rule of a proactive message has no business judging the answer. Measured 2026-10-29
@@ -751,7 +750,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,privateTools:catalog.privateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event),...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>{lastLoopBudget={...sample,epoch:store.peek().contextEpoch.id};}}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
           prompt: `${timeLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
           tools: { allow: catalog.names }, timeout_ms: automatic?45000:120000, max_steps: automatic?3:0,
-          ...(automatic ? { output_schema: { type:'object',properties:{notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
+          ...(automatic ? { output_schema: { type:'object',properties:{reply:{type:'boolean'},notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
         active.signal.throwIfAborted();
         // A guide arriving after the loop ended must never publish an obsolete answer.
@@ -767,18 +766,18 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
          * itself must never become the message (`{"notify":false,"text":""}` was a visible message
          * on 2026-10-26 20:39).
          */
-        const reply = readReply(envelope, automatic);
-        const decision = { ...envelope.result?.structured, text: reply.rich, notify: reply.notify, topic: reply.topic };
+        const reply = readReply(envelope);
+        noReply = reply.noReply === true;
         if(automatic&&(typeof reply.notify!=='boolean'||typeof reply.rich!=='string'||(reply.topic!==undefined&&(typeof reply.topic!=='string'||reply.topic.length>80))))throw Error('主动判断未符合 notify/text/plain/topic 协议');
         const answer = reply.rich;
-        if (typeof answer !== 'string' || (!answer && !unsolicited)) throw Error('Agent API 没有返回文本');
+        if (typeof answer !== 'string' || (!answer && !unsolicited && !noReply)) throw Error('Agent API 没有返回文本');
         const current=store.read(),topic=reply.topic||task.reason||'check-in',latest=automatic?environment():{};
         const lateGate=(automatic && !forcedProactive)?(latest.ready===false?'runtime_unavailable':latest.busy?'busy':latest.readerFocused?'reading':latest.idleMs>=90*MINUTE?'away':latest.idleMs<MINUTE?'typing':''):'';
         const contentGate=unsolicited?proactiveMessageGate(answer):'';
         const subject=typeof reply.topic==='string'?reply.topic.trim():'';
         const repeatGate=(automatic && !forcedProactive)?messageGate(current.settings,current.initiative,now(),answer,subject,engagedAt):'';
         const forcedQuietGate=forcedProactive?(!current.settings.companion||!current.settings.initiative?'disabled':current.settings.snoozeUntil>now()?'snoozed':isQuiet(current.settings,now())?'quiet_hours':''):'';
-        const suppression=contentGate||(!answer?'not_actionable':'')||(forcedProactive?(reply.notify!==true?'not_actionable':forcedQuietGate):(automatic?(reply.notify!==true?'not_actionable':lateGate||repeatGate):''));
+        const suppression=noReply?'not_actionable':contentGate||(!answer?'not_actionable':'')||(forcedProactive?(reply.notify!==true?'not_actionable':forcedQuietGate):(automatic?(reply.notify!==true?'not_actionable':lateGate||repeatGate):''));
         const speculable=(automatic && !forcedProactive)&&!contentGate&&Boolean(answer)&&reply.notify===true&&Boolean(lateGate)&&!repeatGate;
         if(!suppression) {
           const destination=UNIFIED_THREAD_ID;
@@ -797,9 +796,32 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           });
           await notify({ ...message, text: bubbleText(message), rich_text: message.text });
         }else if(speculable){store.change(s=>{s.initiative.prepared={text:answer,plain:reply.plain,subject,at:now(),expiresAt:now()+PREPARED_TTL_MS,taskId:task.id,reason:lateGate,...reply.brief?{brief:reply.brief}:{}};s.initiative.lastOutcome='prepared:'+lateGate;s.tasks.find(t=>t.id===task.id).suppressed='prepared:'+lateGate;});}
-        else store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else{s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});
+        else store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else if(automatic){s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});
       }
-      store.change(s => { const settled=s.tasks.find(t => t.id === task.id);Object.assign(settled,{status:'completed',finished:now()});delete settled.deferred;if(task.todoId){const todo=s.todos.find(t=>t.id===task.todoId),stored=s.messages.some(m=>m.id===task.id);if(todo){const next=stored&&todo.repeat?nextActivation(todo.repeat,now()):null;delete todo.deferred;Object.assign(todo,stored?(next?{status:'pending',activateAt:next,lastDeliveredAt:now(),messageId:task.id,deliveries:(todo.deliveries||0)+1}:{status:'completed',completedAt:now(),messageId:task.id}):{status:'failed',completedAt:now(),error:'运行已结束，但回复被主动消息格式规则抑制'});}} });
+      store.change(s => {
+        const finished = now();
+        const settled = s.tasks.find(t => t.id === task.id);
+        Object.assign(settled, { status: 'completed', finished, ...(noReply ? { noReply: true } : {}) });
+        delete settled.deferred;
+        if (!task.todoId) return;
+        const todo = s.todos.find(t => t.id === task.todoId);
+        if (!todo) return;
+        delete todo.deferred;
+        const stored = s.messages.some(m => m.id === task.id);
+        if (!stored && !noReply) {
+          Object.assign(todo, { status: 'failed', completedAt: finished, error: '运行已结束，但回复被消息规则抑制' });
+          return;
+        }
+        const next = todo.repeat ? nextActivation(todo.repeat, finished) : null;
+        Object.assign(todo, next ? { status: 'pending', activateAt: next } : { status: 'completed', completedAt: finished });
+        if (noReply) {
+          todo.lastSilentAt = finished;
+          delete todo.messageId;
+        } else {
+          todo.messageId = task.id;
+          if (next) Object.assign(todo, { lastDeliveredAt: finished, deliveries: (todo.deliveries || 0) + 1 });
+        }
+      });
     } catch (error) {
       const paused=automatic&&active.signal.aborted&&!stopped;
       /**
@@ -1144,7 +1166,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if(!gate.allowed)return{ok:true,...gate};
     if(s.tasks.length>=2000)return{ok:true,allowed:false,reason:'capacity'};
     const hours=Math.round(gate.intervalMs/HOUR);
-    const prompt=`定时主动对话（按频率设置每 ${hours} 小时强制触发一次；不受阈值驱动，也不消耗阈值余量）。请结合上面的可信工作区变动概览、近期 DSH 对话与三层记忆背景，向用户自然、简洁地发起一条有价值的关心或推进提醒（1–2 句话、不超过 240 字符）。不要寒暄空话或复述扫描过程；返回 notify:true、text、可选 topic。`;
+    const prompt=`定时主动对话（按频率设置每 ${hours} 小时强制触发一次；不受阈值驱动，也不消耗阈值余量）。请结合可信工作区变动、近期 DSH 对话与三层记忆判断是否值得联系。有可用的新信息时返回 notify:true、1–2 句 text 和可选 topic；否则按输出协议静默完成。`;
     const task=enqueue(prompt);
     store.change(st=>{
       const t=st.tasks.find(x=>x.id===task.id);

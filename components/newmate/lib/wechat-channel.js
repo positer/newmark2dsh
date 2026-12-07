@@ -398,9 +398,17 @@ export function createWechatChannel({ root, mate, log = () => {}, baseUrl = ILIN
     if (!ids.length) return;
     const snapshot = mate.state();
     const messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    const silent = new Set((snapshot.tasks || []).filter(task => task.status === 'completed' && task.noReply === true)
+      .map(task => String(task.id)));
     for (const taskId of ids) {
       const entry = state.awaiting[taskId];
       if (!entry) continue;
+      if (silent.has(taskId)) {
+        delete state.awaiting[taskId];
+        state.sent[taskId] = { at: Date.now(), skipped: 'no_reply' };
+        save();
+        continue;
+      }
       if (Date.now() - Number(entry.at || 0) > REPLY_TIMEOUT_MS) {
         delete state.awaiting[taskId]; save();
         log('wechat: no reply for task ' + taskId + ' within the window, dropped');
