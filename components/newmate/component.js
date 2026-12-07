@@ -6,8 +6,8 @@ import { currentConversation, deliverConversation, conversationPaused, conversat
 import { classifyToolResult } from '../agent-api/lib/contract.js';
 import { createErrorLog } from '../../lib/errors.js';
 import { withNewMateContext, newMateContext } from '../../lib/newmate-context.js';
-import { executeOne } from '../../lib/tool-batch.js';
-import { createMemoryContext } from './lib/memory-context.js';
+import { executeOne, readToolSchemas } from '../../lib/tool-batch.js';
+import { createMemoryContext, retrieveLongTermMemory } from './lib/memory-context.js';
 import { computerUseCaller, withComputerUseCaller, withComputerUseOwner } from '../../lib/cu-caller.js';
 import { createLoopStatus } from './lib/agent-loop.js';
 import { NEWMATE_SEARCH_TOOL } from './lib/web-search.js';
@@ -130,15 +130,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   // The live view of the run in flight: what the page, newmate_state and the MCP status read.
   const live = createLoopStatus(now);
   // The initialization payload is built once at construction and rebuilt whenever memory moves.
-  // It carries the persona, the complete tag tree, every short row and the memory tool-group schema;
-  // bodies stay on demand. The schema source is the LIVE registry this process registered, not a copy.
+  // It carries the persona, short memory, and the live tool schemas. Long-term passages are per run.
   /**
    * The core memory store, created with the component so the budget and the section shape are this
    * companion's own facts rather than settings a caller could widen. Handed to the prefix builder as
    * a READER, so `lib/memory-context.js` never learns how the store is written.
    */
   const core = createCoreMemory(root, now);
-  const nativeMemory = createMemoryContext(root,now,{toolSchemas:()=>({schemas:typeof tools?.schemas==='function'?tools.schemas():[],names:NEWMATE_RUN_TOOLS.filter((name) => name !== 'screen_capture' || !hasOfficialCu())}),coreMemory:()=>core.render()});
+  const nativeMemory = createMemoryContext(root,now,{toolSchemas:()=>({schemas:readToolSchemas(tools),names:NEWMATE_RUN_TOOLS.filter((name) => name !== 'screen_capture' || !hasOfficialCu())}),coreMemory:()=>core.render()});
   nativeMemory();
   const store = durableState(path.join(root, 'newMate', 'state.json'), { schema: 2, threads: [{id:'default',title:'与 NewMate 的对话',created:now(),updated:now(),archived:false}], activeThreadId:'default', settings:{companion:false,notifications:false}, messages: [], tasks: [], measurements: {}, lastResponse: 0 });
   if (store.read().schema !== 2) store.change(s => {
@@ -535,10 +534,15 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
          * fixtures feel: they resolve the dispatch in one microtask.)
          */
         const dsh=tasksBriefable(task)&&typeof dshConversations==='function'?await dshBrief():null;
+        const shouldRecall = memory.longTermMemory.available && (task.kind === 'chat' || delegated);
+        const recalled = shouldRecall
+          ? await retrieveLongTermMemory(tools, task, active.signal)
+          : '';
+        if (shouldRecall) active.signal.throwIfAborted();
         const disposeAsk = task.localText || automatic || maintenance ? undefined : tools.register(createAskTool({ ask }));
         let outcome;
         try { outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,conversation:conversationOf(task),session:{id:task.threadId,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event)},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
-          prompt: `${timeLine}${sessionBlock(task.threadId)}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、完整 MemoryLab 标签树、全部短期记忆与记忆工具组 schema 已在最早的系统前缀注入。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
+          prompt: `${timeLine}${sessionBlock(task.threadId)}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
           tools: { allow: newMateRunTools({automatic:automatic||maintenance,origin:task.origin,officialCu:hasOfficialCu()}) }, timeout_ms: maintenance?60000:automatic?45000:120000, max_steps: maintenance?4:automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
@@ -1280,7 +1284,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       // handed about their own repository on 2026-11-23.
       if(digest.partial)lines.push('  注意：至少一个工作区这次只做了部分遍历（目录或文件达到上限），没有列出的区域不代表没有变化；不要因此断言「别的都没动」。');
     }else lines.push('- 工作区最近变动：'+(watch.lastDescription||'（本机尚无对比结果）'));
-    lines.push('- 记忆：长期记忆 '+memory.tree.counts.tags+' 个标签 / '+memory.tree.counts.components+' 个节点；短期记忆 '+memory.shortMemory.length+' 条（其中已过期 '+expired+' 条，过期内容不可当作当前事实）。');
+    lines.push('- 记忆：长期记忆 RAG '+(memory.longTermMemory.available?'可用':'不可用')+'；短期记忆 '+memory.shortMemory.length+' 条（其中已过期 '+expired+' 条，过期内容不可当作当前事实）。');
     lines.push('- 待办：未投递 '+todos.length+' 条，其中 '+dueNow.length+' 条已到点、'+dueSoon.length+' 条 24 小时内到期。');
     if(facts)lines.push('- 本会话消息 '+facts.messages+' 条 / '+facts.chars+' 字符。');
     /**
@@ -1385,7 +1389,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * NewMate's own prefix. `newmate_core_memory` is the one reader that returns the bodies, and it
      * refuses outside a NewMate run.
      */
-    memoryContext() { const value=nativeMemory(); return {key:value.key,tree:structuredClone(value.tree),tags:structuredClone(value.tags),shortMemory:structuredClone(value.shortMemory),shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory?structuredClone(value.coreMemory):null,tools:structuredClone(value.tools),toolsMissing:structuredClone(value.toolsMissing),cacheHits:value.cacheHits()}; },
+    memoryContext() { const value=nativeMemory(); return {key:value.key,longTermMemory:structuredClone(value.longTermMemory),shortMemory:structuredClone(value.shortMemory),shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory?structuredClone(value.coreMemory):null,tools:structuredClone(value.tools),toolsMissing:structuredClone(value.toolsMissing),cacheHits:value.cacheHits()}; },
     /**
      * ONE INTERIM SENTENCE, PUBLISHED WHILE THE TURN KEEPS RUNNING.
      *

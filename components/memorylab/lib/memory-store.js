@@ -83,6 +83,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { MemoryPassageIndex } from './rag-index.js';
 
 /** index.json schema version written by this module (the real store version). */
 export const INDEX_VERSION = 2;
@@ -114,8 +115,6 @@ export const WEAK_MATCH_FLOOR = 0.35;
 
 /** Excerpt window returned per match. */
 export const EXCERPT_CHARS = 240;
-const RAG_PASSAGE_CHARS = 1000;
-const RAG_PASSAGE_OVERLAP = 160;
 
 /** A match is not started when fewer than this many excerpt characters remain. */
 export const MIN_EXCERPT_BUDGET = 200;
@@ -568,24 +567,6 @@ function scoreComponent(fields, normalizedQuery, terms) {
   return { score, matched };
 }
 
-/** Rank overlapping source passages so matches far down a Markdown file retain their context. */
-function bestMemoryPassage(content, normalizedQuery, terms) {
-  let best;
-  for (let start = 0; start < content.length;) {
-    let end = Math.min(start + RAG_PASSAGE_CHARS, content.length);
-    if (end < content.length) {
-      const paragraph = content.lastIndexOf('\n', end - 1);
-      if (paragraph > start + RAG_PASSAGE_CHARS / 2) end = paragraph + 1;
-    }
-    const excerpt = content.slice(start, end);
-    const { score } = scoreComponent({ content: excerpt.toLowerCase() }, normalizedQuery, terms);
-    if (!best || score > best.score) best = { start, excerpt, score };
-    if (end === content.length) break;
-    start = end - RAG_PASSAGE_OVERLAP;
-  }
-  return best || { start: 0, excerpt: '', score: 0 };
-}
-
 function notFoundError(selector) {
   return new MemoryLabStoreError('NOT_FOUND', `Memory component not found: ${selector}`, { selector });
 }
@@ -737,6 +718,7 @@ function resolveLabDir(root) {
 // ---------------------------------------------------------------------------
 
 export class MemoryLabStore {
+  #ragIndex = new MemoryPassageIndex();
   /**
    * @param {string} root Newmark's user root (`~/.Newmark`) or a Memory Lab
    *        directory — see `resolveLabDir()`. Created lazily by mutations.
@@ -2046,9 +2028,66 @@ export class MemoryLabStore {
 
   // -- query ----------------------------------------------------------------
 
+  #ragCandidates(index, normalizedQuery, terms) {
+    const files = new Map();
+    for (const component of componentList(index.components)) {
+      if (files.has(component.slug)) continue;
+      let file = null;
+      try { file = this.resolveComponentFile(component); } catch { /* Report missing below. */ }
+      files.set(component.slug, { component, file });
+    }
+    this.#ragIndex.refresh(this.root, [...files.values()].map(({ file }) => file).filter(Boolean));
+    const hits = this.#ragIndex.matching(normalizedQuery, terms);
+    const candidates = [], missingCore = [];
+    let scanned = 0;
+    for (const { component, file } of files.values()) {
+      const document = this.#ragIndex.get(file);
+      if (!document) {
+        missingCore.push(component.slug);
+        continue;
+      }
+      scanned += document.chars;
+      if (!document.passages.length) continue;
+      const tags = sortedUnique(component.tags);
+      const tagPaths = component.tagPaths || [];
+      const relatedTags = sortedUnique([...tags, ...tagPaths.flat()]);
+      const aliases = relatedTags.flatMap((tag) => index.tags[tag]?.aliases ?? []);
+      const metadata = scoreComponent({
+        name: `${component.name || ''} ${component.slug}`.toLowerCase(),
+        tags: [...relatedTags, ...aliases].join(' ').toLowerCase(),
+        description: String(component.description || '').toLowerCase(),
+      }, normalizedQuery, terms);
+      const ranked = (hits.get(file) || []).map((passage) => ({
+        passage,
+        score: scoreComponent({ content: passage.lower }, normalizedQuery, terms).score,
+      })).filter(({ score }) => score > 0)
+        .sort((a, b) => b.score - a.score || a.passage.start - b.passage.start);
+      if (!ranked.length && metadata.score) ranked.push({ passage: document.passages[0], score: 0 });
+      const selected = [];
+      for (const { passage, score } of ranked) {
+        if (selected.some((other) => other.start < passage.start + passage.excerpt.length
+          && passage.start < other.start + other.excerpt.length)) continue;
+        selected.push(passage);
+        candidates.push({
+          slug: component.slug,
+          name: component.name,
+          description: component.description,
+          tags,
+          score: metadata.score + 3 * score,
+          matched: score ? [...metadata.matched, 'content'] : metadata.matched,
+          excerpt: passage.excerpt,
+          source: { path: document.sourcePath, start: passage.start, tagPaths },
+          updatedAt: component.updatedAt,
+        });
+        if (selected.length === MAX_LIMIT) break;
+      }
+    }
+    return { candidates, scanned, missingCore };
+  }
+
   /**
-   * Bounded retrieval. Deterministic score over name / tags / description /
-   * content; at most `MAX_COMPONENT_SCAN_CHARS` of one component is scanned;
+   * Bounded retrieval. RAG indexes the full registered Markdown corpus.
+   * Legacy lookup scans at most `MAX_COMPONENT_SCAN_CHARS` per component.
    * `maxChars` clamps to [1000, 48000]; `limit` clamps to [1, 12]; matches weaker
    * than `WEAK_MATCH_FLOOR` of the best score are dropped.
    */
@@ -2066,25 +2105,23 @@ export class MemoryLabStore {
 
     const normalizedQuery = text.toLowerCase();
     const terms = tokenizeQuery(text);
-    const candidates = [];
+    let candidates = [];
     const seen = new Set();
     let scanned = 0;
     let scanCapped = false;
-    const missingCore = [];
+    let missingCore = [];
 
-    for (const component of componentList(index.components)) {
+    if (rag) {
+      ({ candidates, missingCore, scanned } = this.#ragCandidates(index, normalizedQuery, terms));
+    } else for (const component of componentList(index.components)) {
       if (seen.has(component.slug)) continue;
       seen.add(component.slug);
       let raw = '';
-      let sourcePath;
       try {
         const file = this.resolveComponentFile(component);
         const content = readTextOrNull(file);
         if (content === null) missingCore.push(component.slug);
-        else {
-          raw = content;
-          if (rag) sourcePath = path.relative(this.root, file).split(path.sep).join('/');
-        }
+        else raw = content;
       } catch {
         missingCore.push(component.slug);
       }
@@ -2097,21 +2134,16 @@ export class MemoryLabStore {
         description: String(component.description || '').toLowerCase(),
         content: content.toLowerCase(),
       };
-      const passage = rag ? bestMemoryPassage(content, normalizedQuery, terms) : null;
-      const { score, matched } = scoreComponent(
-        passage ? { ...fields, content: '' } : fields, normalizedQuery, terms,
-      );
-      const passageScore = passage?.score ?? 0;
-      if (score + passageScore <= 0 || (rag && !passage.excerpt)) continue;
+      const { score, matched } = scoreComponent(fields, normalizedQuery, terms);
+      if (score <= 0) continue;
       candidates.push({
         slug: component.slug,
         name: component.name,
         description: component.description,
         tags: sortedUnique(component.tags),
-        score: score + (rag ? 3 * passageScore : 0),
-        matched: passageScore ? [...matched, 'content'] : matched,
-        excerpt: passage ? passage.excerpt : buildExcerpt(content, terms),
-        ...(rag && { source: { path: sourcePath, start: passage.start, tagPaths: component.tagPaths || [] } }),
+        score,
+        matched,
+        excerpt: buildExcerpt(content, terms),
         updatedAt: component.updatedAt,
       });
     }
@@ -2177,7 +2209,7 @@ export class MemoryLabStore {
         remainingChars: Math.max(0, maxChars - usedChars),
         componentsConsidered: componentList(index.components).length,
         candidates: candidates.length,
-        maxComponentScan: MAX_COMPONENT_SCAN_CHARS,
+        maxComponentScan: rag ? null : MAX_COMPONENT_SCAN_CHARS,
         scanCapped,
         stoppedEarly,
         stopReason,

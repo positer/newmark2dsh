@@ -1,5 +1,9 @@
 # Newmark2DSH
 
+## NewMate 长期记忆
+
+NewMate 按任务从 MemoryLab 的完整 Markdown 索引召回长期记忆。普通对话和定时委托最多预取 3 段、共 3,000 字符，并携带原文位置。后续可用 `memory_lab_query` 的 `rag` 模式继续检索。
+
 **让 DeepSeek Harness 记住项目背景、完成桌面操作，并为你提供适时的日常陪伴。**
 
 Newmark2DSH 将 Newmark 的持久记忆、桌面自动化与私人秘书式陪伴带入 **DeepSeek Harness（DSH）**。你可以把项目背景和长期偏好留在 MemoryLab，让 Agent 借助 ComputerUse 处理图形界面工作，由 NewMate 处理日常对话和定时待办；需要更新、重启后继续工作时，heartBeat 负责把已经登记的任务交回正确的对话。

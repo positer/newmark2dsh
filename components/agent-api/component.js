@@ -229,7 +229,7 @@ import {
 import { runAgentLoop } from './lib/loop.js';
 import { admitImages, visualToolContent } from './lib/visual.js';
 import { newMateContext } from '../../lib/newmate-context.js';
-import { executeOne } from '../../lib/tool-batch.js';
+import { executeOne, hasToolCatalog, readToolSchemas } from '../../lib/tool-batch.js';
 import { JUDGE_SYSTEM_PROMPT, createLlmStreamFn, excerpt, toolCallArgumentsChecked, toolCallKey } from './lib/llm-seam.js';
 import { readCoreSelection, verifyModelAvailable } from './lib/core-model.js';
 
@@ -729,10 +729,7 @@ export function createAgentApi({
     const profile = profileFor(view);
     const call = callScope(view, scope);
     const reach = dispatchScope(call);
-    const schemasFor = (layer) => {
-      const schemas = isFn(view.tools?.schemas) ? view.tools.schemas(layer) : [];
-      return Array.isArray(schemas) ? schemas : [];
-    };
+    const schemasFor = (layer) => readToolSchemas(view.tools, layer);
     const names = schemasFor(call.scope).map((entry) => String(entry?.name ?? '')).filter(Boolean);
     // WHICH OF THESE A DISPATCH CAN ACTUALLY REACH. The catalog answers with the conversation's own
     // exposure — that alignment is the user's rule — while `agent_api_tool` resolves through
@@ -793,10 +790,7 @@ export function createAgentApi({
    * asked. A failing tool still throws, so a failure reaches the model as a failure it can adapt to.
    */
   function buildRunTools(view, filter, signal, scope, reach, selection = readCoreSelection(view)) {
-    const schemasFor = (layer) => {
-      const schemas = isFn(view.tools?.schemas) ? view.tools.schemas(layer) : [];
-      return Array.isArray(schemas) ? schemas : [];
-    };
+    const schemasFor = (layer) => readToolSchemas(view.tools, layer);
     const visible = schemasFor(scope);
     const executable = new Set(schemasFor(reach).map((entry) => String(entry?.name ?? '')));
     const permitted = new Set(runToolNames(visible.map((entry) => String(entry?.name ?? '')), filter));
@@ -998,7 +992,7 @@ export function createAgentApi({
       const capability = capabilityOf(profileFor(view), 'model.request');
       return envelope({ tool, exit: EXIT_UNAVAILABLE, route: 'none', code: String(capability?.code ?? 'llm_unavailable'), error: `no model call can be made: ${capability?.reason ?? 'the llm service is not reachable'}`, extra: { model, workspace: untouchedWorkspace() } });
     }
-    if (!isFn(view.tools?.schemas) || !isFn(view.tools?.execute)) {
+    if (!hasToolCatalog(view.tools) || !isFn(view.tools?.execute)) {
       const capability = capabilityOf(profileFor(view), 'agent.run');
       return envelope({ tool, exit: EXIT_UNAVAILABLE, route: 'none', code: String(capability?.code ?? 'tools_unavailable'), error: `no run can be driven: ${capability?.reason ?? 'the tools registry is not reachable'}`, extra: { model, workspace: untouchedWorkspace() } });
     }
@@ -1514,7 +1508,7 @@ export function createAgentApi({
           async execute(args, exec) {
             counters.reads += 1;
             const view = serviceView();
-            if (!isFn(view.tools?.schemas)) {
+            if (!hasToolCatalog(view.tools)) {
               const capability = capabilityOf(profileFor(view), 'catalog.read');
               return envelope({ tool: TOOL_CATALOG, exit: EXIT_UNAVAILABLE, route: 'none', code: String(capability?.code ?? 'catalog_unavailable'), error: `the tool catalog cannot be read: ${capability?.reason ?? 'the tools registry is not reachable'}` });
             }
@@ -1527,8 +1521,7 @@ export function createAgentApi({
             // component in process — is the process-wide layer, and `scope` says which one answered.
             const call = callScope(view, exec?.agent);
             const reach = dispatchScope(call);
-            const schemas = view.tools.schemas(call.scope);
-            const all = Array.isArray(schemas) ? schemas : [];
+            const all = readToolSchemas(view.tools, call.scope);
             // WHICH OF THESE `agent_api_tool` CAN DISPATCH FROM HERE. The list above is the
             // caller's own exposure — the alignment this component promises — and the dispatch is
             // resolved through `dispatchScope`, which for a `ptc` conversation is the process layer.
@@ -1536,7 +1529,7 @@ export function createAgentApi({
             // is told which entries belong to its own transport instead of discovering it as an
             // `UNKNOWN_TOOL` failure. Empty whenever the two layers are the same one.
             const reachable = new Set(
-              (Array.isArray(view.tools.schemas(reach)) ? view.tools.schemas(reach) : []).map((entry) => String(entry?.name ?? '')),
+              readToolSchemas(view.tools, reach).map((entry) => String(entry?.name ?? '')),
             );
             const notDispatchable = reach === call.scope ? [] : all.map((entry) => String(entry?.name ?? '')).filter((name) => name && !reachable.has(name)).sort();
             const page = all.slice(offset, offset + limit);
