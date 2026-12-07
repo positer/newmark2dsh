@@ -29,6 +29,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { overlayContractReport, overlayState as realOverlayState, pulseOverlay, releaseOverlay, startOverlay, stopOverlay } from './overlay-win32.js';
+import { OFFICIAL_CU_PROVIDER } from './official-cu-provider.js';
 import { desktopPetContract, desktopPetState, releaseDesktopPet, startDesktopPet, stopDesktopPet, prepareDesktopPetTransfer } from './desktop-pet.js';
 import { acquireTakeoverLock } from './takeover-lock.js';
 import { convertCaptureFile, requestedFormat } from './image-format.js';
@@ -5310,7 +5311,7 @@ function releaseLease(reason, mode) {
   // here, so the native overlay can never outlive the lease that owns it. Time is no
   // longer one of these paths - the lease has no expiry, so nothing here fires on a clock.
   try {
-    if(mode === 'real') releaseOverlay(reason);
+    if(mode === 'real' && realOverlayState().owner_id !== OFFICIAL_CU_PROVIDER) releaseOverlay(reason);
   } catch (error) {
     lease.lastOverlayError = error instanceof Error ? error.message : String(error);
   }

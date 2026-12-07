@@ -17,6 +17,7 @@ import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
 import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme } from '../computeruse/lib/desktop-pet.js';
 import { probeDesktop } from '../../lib/core-restart.js';
+import { officialCuActive } from '../computeruse/lib/official-cu-provider.js';
 export const name = 'newmark-newmate';
 export const inject = ['tools', 'webServer'];
 export const SNAPSHOT_GLOBAL = '__NEWMARK_NEWMATE__';
@@ -49,7 +50,7 @@ export function apply(ctx, config) {
    * "unavailable" in the digest instead of failing the run.
    */
   const dshConversations = () => (conversations ? { list: (args) => conversations.list(args), read: (args) => conversations.read(args) } : null);
-  const mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,environment, dshConversations });
+  const mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx) });
   /**
    * The WeChat ClawBot channel. Driven from the settings page (one button, two states) and
    * independent of the companion switches: it forwards the final reply of a run the WeChat message

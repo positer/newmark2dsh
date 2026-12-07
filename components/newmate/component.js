@@ -80,15 +80,15 @@ export const NEWMATE_RUN_TOOLS = Object.freeze([
   'memory_lab_update', 'memory_lab_reindex', 'memory_lab_tag_review', 'memory_lab_tag_apply',
   'shortMemory_add', 'shortMemory_recall', 'shortMemory_where', 'shortMemory_size',
   'newmate_todo_add', 'newmate_todo_list', 'newmate_todo_cancel',
-  'computer_use', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'compact_context', 'newmate_task',
+  'computer_use', 'screen_capture', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'compact_context', 'newmate_task',
   'newmate_wechat_send_file', 'newmate_wechat_send_text', 'newmate_attachment_read',
   'newmate_conversation_list', 'newmate_conversation_new', 'newmate_conversation_send', 'newmate_conversation_read',
   'newmate_session_list', 'newmate_session_read', 'newmate_session_refresh', 'newmate_session_resume',
   CORE_MEMORY_TOOL_NAME, NEWMATE_INTERIM_TOOL,
 ]);
 
-/** The virtual desktop tool and the owner label every NewMate lease carries. */
-export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use']);
+/** ComputerUse tools and the owner label every NewMate lease carries. */
+export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use', 'screen_capture']);
 /**
  * The group members a PERSON must have asked for: a desktop takeover and a web lookup are both
  * actions against the outside world, not background bookkeeping. A run constructor withholds
@@ -120,11 +120,12 @@ export const NEWMATE_CU_RELEASE_TIMEOUT_MS = 8000;
  * no ComputerUse tools and no `newmate_task`. `origin` is the DSH conversation the task is bound
  * to, and only a user-initiated turn can carry `newmate_task` back to it.
  */
-export function newMateRunTools({ automatic = false, origin } = {}) {
-  const offered = NEWMATE_RUN_TOOLS.filter((name) => name !== 'newmate_task' && (!automatic || !NEWMATE_REQUEST_TOOLS.includes(name)));
+export function newMateRunTools({ automatic = false, origin, officialCu = false } = {}) {
+  const offered = NEWMATE_RUN_TOOLS.filter((name) => name !== 'newmate_task'
+    && (!officialCu || name !== 'screen_capture') && (!automatic || !NEWMATE_REQUEST_TOOLS.includes(name)));
   return !automatic && origin ? [...offered, 'newmate_task'] : offered;
 }
-export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null }) {
+export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false }) {
   const failures = createErrorLog({root,logger});
   // The live view of the run in flight: what the page, newmate_state and the MCP status read.
   const live = createLoopStatus(now);
@@ -137,7 +138,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * a READER, so `lib/memory-context.js` never learns how the store is written.
    */
   const core = createCoreMemory(root, now);
-  const nativeMemory = createMemoryContext(root,now,{toolSchemas:()=>({schemas:typeof tools?.schemas==='function'?tools.schemas():[],names:NEWMATE_RUN_TOOLS}),coreMemory:()=>core.render()});
+  const nativeMemory = createMemoryContext(root,now,{toolSchemas:()=>({schemas:typeof tools?.schemas==='function'?tools.schemas():[],names:NEWMATE_RUN_TOOLS.filter((name) => name !== 'screen_capture' || !hasOfficialCu())}),coreMemory:()=>core.render()});
   nativeMemory();
   const store = durableState(path.join(root, 'newMate', 'state.json'), { schema: 2, threads: [{id:'default',title:'与 NewMate 的对话',created:now(),updated:now(),archived:false}], activeThreadId:'default', settings:{companion:false,notifications:false}, messages: [], tasks: [], measurements: {}, lastResponse: 0 });
   if (store.read().schema !== 2) store.change(s => {
@@ -399,14 +400,18 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const timer = setTimeout(() => controller.abort(), NEWMATE_CU_RELEASE_TIMEOUT_MS);
     timer.unref?.();
     try {
-      await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
-        callId: `newmate-release:${taskId}:virtual`,
-        name: 'computer_use',
-        arguments: { action: 'takeover_stop', mouse_mode: 'virtual' },
-        signal: controller.signal,
-      }));
-    } catch (error) {
-      failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message) });
+      for (const mouse_mode of ['real', 'virtual']) {
+        try {
+          await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
+            callId: `newmate-release:${taskId}:${mouse_mode}`,
+            name: 'computer_use',
+            arguments: { action: 'takeover_stop', mouse_mode },
+            signal: controller.signal,
+          }));
+        } catch (error) {
+          failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message) });
+        }
+      }
     } finally {
       clearTimeout(timer);
       live.cleaned();
@@ -534,7 +539,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         let outcome;
         try { outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,conversation:conversationOf(task),session:{id:task.threadId,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event)},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
           prompt: `${timeLine}${sessionBlock(task.threadId)}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、完整 MemoryLab 标签树、全部短期记忆与记忆工具组 schema 已在最早的系统前缀注入。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
-          tools: { allow: newMateRunTools({automatic:automatic||maintenance,origin:task.origin}) }, timeout_ms: maintenance?60000:automatic?45000:120000, max_steps: maintenance?4:automatic?3:0,
+          tools: { allow: newMateRunTools({automatic:automatic||maintenance,origin:task.origin,officialCu:hasOfficialCu()}) }, timeout_ms: maintenance?60000:automatic?45000:120000, max_steps: maintenance?4:automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
         } finally { disposeAsk?.(); }

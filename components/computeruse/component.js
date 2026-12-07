@@ -137,7 +137,8 @@ function backendOptions(args) {
   return translated;
 }
 
-export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtualDesktopOnly = false } = {}) {
+export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtualDesktopOnly: defaultVirtualOnly = false,
+  isOfficialActive = () => false } = {}) {
   /**
    * The bundle's failure log, from the shared root rule.
    *
@@ -273,7 +274,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
   async function runBackend(backend, options) {
     let raw;
     try {
-      raw = await backend.runComputerUse({ ...options, userRoot: root, virtualDesktopOnly });
+      raw = await backend.runComputerUse({ ...options, userRoot: root });
     } catch (error) {
       failures.record({
         where: 'computeruse/backend',
@@ -323,7 +324,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
     leaseView,
 
     /** The two model-facing tools, bundled with this component. */
-    tools() {
+    tools(virtualDesktopOnly = defaultVirtualOnly) {
       const definitions = [
         {
           name: 'computer_use',
@@ -434,6 +435,11 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
             }
             const backend = await loadBackend();
             if (!backend) return UNAVAILABLE(action);
+            if (!virtualDesktopOnly && isOfficialActive()
+              && !(caller && action === 'takeover_stop' && args?.mouse_mode === 'real')) {
+              return { ok: false, code: 'official_cu_active', action_applied: false,
+                error: 'Official DSH Computer Use is active. Retry with the current virtual-desktop tools.' };
+            }
             /**
              * The declared arguments are translated before they are handed over. Nothing
              * above this line and nothing below it changes: the schema keeps publishing
@@ -446,6 +452,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
               imageDir: captionDir,
               ownerId: caller || String(translated.ownerId || 'dsh'),
               mouseMode: translated.mouseMode,
+              virtualDesktopOnly,
             });
             observeLeaseArgs(translated, result);
             return result;
@@ -471,6 +478,8 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
           async execute(args) {
             const backend = await loadBackend();
             if (!backend) return UNAVAILABLE('observe');
+            if (isOfficialActive()) return { ok: false, code: 'official_cu_active', action_applied: false,
+              error: 'Use official DSH Computer Use for physical desktop capture.' };
             const application = String(args?.target || 'desktop') === 'application';
             /**
              * `target: "desktop"` means the screen, and it now reaches the screen.

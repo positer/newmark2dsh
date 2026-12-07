@@ -19,7 +19,7 @@ Newmark2DSH 将 Newmark 的持久记忆、桌面自动化与私人秘书式陪�
 | 组件 | 帮你完成什么 | 主要入口 |
 | --- | --- | --- |
 | **MemoryLab** | 长期树状记忆（用户画像、知识图谱）与短期到期列表（跨对话任务交接） | MemoryLab 侧栏、记忆工具 |
-| **ComputerUse** | 操作显式启动的虚拟桌面，为 Windows 官方 CU 显示环绕特效 | 官方实验性 CU、插件 `computer_use` |
+| **ComputerUse** | 操作虚拟桌面，在官方 CU 未激活时提供实体桌面回退，为 Windows 官方 CU 显示环绕特效 | 官方实验性 CU、插件 `computer_use` 与回退模式的 `screen_capture` |
 | **Agent API** | 用统一接口发现工具、派发工具、调用授权模型完成一次 Agent 运行 | `agent_api_catalog`、`agent_api_tool`、`agent_api_send` |
 | **NewMate** | 带记忆的对话、实时引导、低打扰主动联系与定时待办 | NewMate 侧栏、共享桌宠、对话工具、认证 MCP |
 | **heartBeat** | 登记重启后任务，在宿主恢复后可靠交接并留下消费回执 | `heartbeat_after_restart`、`heartbeat_restart`、插件更新流程 |
@@ -46,7 +46,7 @@ Newmark2DSH 将 Newmark 的持久记忆、桌面自动化与私人秘书式陪�
 
 ### 🖥️ ComputerUse：官方桌面操作与插件虚拟桌面
 
-- 实体桌面使用 DSH「插件 → 更多 → 实验性 → 计算机操作」。Windows 上，Newmark2DSH 会为官方操作同步显示原生动态环绕边框，包括插件虚拟桌面功能关闭时。
+- 旧版 DSH 或官方 CU 未启用时，插件提供原有实体桌面操作和 `screen_capture`。启用 DSH「插件 → 更多 → 实验性 → 计算机操作」后，官方工具处理实体桌面，插件 CU 仅操作显式启动的虚拟桌面。Windows 上，Newmark2DSH 会为官方操作同步显示原生动态环绕边框，包括插件虚拟桌面功能关闭时。
 - 使用 Newmark2DSH 操作虚拟桌面时，先调用 `computer_use` 的 `takeover_start`，指定 `mouse_mode: "virtual"`。Windows / Linux 指定 `desktop: "hidden"`，macOS 指定 `desktop: "space"` 并传入该 Space 的窗口句柄。用 `app_observe` 查看窗口，完成后调用 `takeover_stop`。
 - 虚拟桌面由发起会话持有。Windows 隐藏桌面和 Linux Xvfb 提供各自的隔离环境。macOS Space 绑定指定窗口，仍共享系统输入。
 

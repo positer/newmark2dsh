@@ -1,4 +1,5 @@
 import { startOverlay, stopOverlay } from './overlay-win32.js';
+import { OFFICIAL_CU_PROVIDER, officialCuActive } from './official-cu-provider.js';
 
 const OFFICIAL_TOOLS = new Set(['cua', 'cua_run_code']);
 const RELEASE_DELAY_MS = 450;
@@ -15,12 +16,12 @@ export function installOfficialCuOverlay(ctx, { start = startOverlay, stop = sto
 
   ctx.on('tools/execute', async (execution, next) => {
     if (disposed || !OFFICIAL_TOOLS.has(execution.name)
-      || ctx.get?.('computerUse')?.providerName !== 'dsh-cua' || execution.signal?.aborted) return next();
+      || !officialCuActive(ctx) || execution.signal?.aborted) return next();
 
     generation += 1;
     clearTimeout(timer);
     if (active++ === 0) {
-      started = started.then(() => disposed ? undefined : start({ ownerId: 'dsh-cua', ownerPid: process.pid }))
+      started = started.then(() => disposed ? undefined : start({ ownerId: OFFICIAL_CU_PROVIDER, ownerPid: process.pid }))
         .then((result) => { if (result?.ok === false) warn(result.error || result.code); }, warn);
     }
     try {

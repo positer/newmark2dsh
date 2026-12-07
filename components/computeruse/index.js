@@ -19,6 +19,8 @@ import { schema } from './lib/schema.js';
 import { embedJson } from './lib/embed.js';
 import { resolveRoot } from './lib/root.js';
 import { installMenuThemeBridge } from './lib/desktop-menu-theme.js';
+import { officialCuActive } from './lib/official-cu-provider.js';
+import { computerUseOwner } from '../../lib/cu-caller.js';
 
 /** The page global this row publishes. */
 export const SNAPSHOT_GLOBAL = '__NEWMARK_COMPUTERUSE__';
@@ -53,13 +55,48 @@ export function apply(ctx, config) {
   const root = resolveRoot(config);
   const leaseTtlMs = Number.isFinite(config?.leaseTtlMs) && config.leaseTtlMs > 0 ? Math.floor(config.leaseTtlMs) : 120000;
 
-  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs, virtualDesktopOnly: true });
+  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs, isOfficialActive: () => officialCuActive(ctx) });
   const menuTheme = process.platform === 'win32' ? installMenuThemeBridge(ctx, root) : null;
 
-  const definitions = computeruse.tools();
-  for (const definition of definitions) {
-    ctx.effect(() => ctx.tools.register(definition), `newmark-computeruse-tool-${definition.name}`);
-  }
+  const fallbackTools = computeruse.tools(false);
+  const [virtualTool] = computeruse.tools(true);
+  const [fallbackTool] = fallbackTools;
+  const execute = (tool, args, execution) => {
+    if (!officialCuActive(ctx)) return tool.execute(args, execution);
+    if (tool.name === virtualTool.name) {
+      // An existing physical lease may straddle a provider switch. Permit only its teardown.
+      if (args?.action === 'takeover_stop' && args.mouse_mode === 'real' && computerUseOwner(execution)) {
+        return fallbackTool.execute({ action: 'takeover_stop', mouse_mode: 'real' }, execution);
+      }
+      return virtualTool.execute(args, execution);
+    }
+    return { ok: false, code: 'official_cu_active', action_applied: false,
+      error: 'Use official DSH Computer Use for physical desktop capture.' };
+  };
+
+  ctx.effect(() => {
+    let active;
+    let disposers = [];
+    const refresh = () => {
+      const next = officialCuActive(ctx);
+      if (active === next) return;
+      for (const dispose of disposers) dispose();
+      const definitions = next ? [virtualTool] : fallbackTools;
+      disposers = definitions.map((tool) => ctx.tools.register({
+        ...tool,
+        execute: (args, execution) => execute(tool, args, execution),
+      }));
+      active = next;
+    };
+    refresh();
+    // DSH's provider registry exposes a live getter but no change event.
+    const timer = setInterval(refresh, 500);
+    timer.unref?.();
+    return () => {
+      clearInterval(timer);
+      for (const dispose of disposers) dispose();
+    };
+  }, 'newmark-computeruse-catalog');
 
   ctx.effect(
     () =>
@@ -78,6 +115,6 @@ export function apply(ctx, config) {
   );
 
   ctx.logger?.info?.(
-    `newmark-computeruse: active, platform=${process.platform}, leaseTtlMs=${leaseTtlMs} (${definitions.length} tools)`,
+    `newmark-computeruse: active, platform=${process.platform}, leaseTtlMs=${leaseTtlMs}`,
   );
 }
