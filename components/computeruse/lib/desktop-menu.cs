@@ -54,8 +54,8 @@ internal sealed class DshPetMenu : Form {
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(29, 31, 38);
-        Size = new Size(324, 46);
+        BackColor = Color.FromArgb(44, 44, 46);
+        Size = new Size(312, 44);
         Opacity = 0;
         web.Dock = DockStyle.Fill;
         web.DefaultBackgroundColor = Color.Transparent;
@@ -73,7 +73,7 @@ internal sealed class DshPetMenu : Form {
     internal async void SetTheme(bool dark) {
         if (darkTheme == dark) return;
         darkTheme = dark;
-        BackColor = dark ? Color.FromArgb(29, 31, 38) : Color.FromArgb(255, 255, 255);
+        BackColor = dark ? Color.FromArgb(44, 44, 46) : Color.FromArgb(255, 255, 255);
         if (documentReady && web.CoreWebView2 != null) {
             try { await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetTheme(" + (dark ? "true" : "false") + ")"); } catch { }
         }
@@ -411,7 +411,7 @@ internal sealed class NativeCapsuleInput : Form {
 
     internal void ApplyTheme(bool dark) {
         darkTheme = dark;
-        BackColor = dark ? Color.FromArgb(29, 31, 38) : Color.FromArgb(255, 255, 255);
+        BackColor = dark ? Color.FromArgb(44, 44, 46) : Color.FromArgb(255, 255, 255);
         ForeColor = dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(17, 24, 39);
         box.BackColor = BackColor;
         box.ForeColor = ForeColor;
