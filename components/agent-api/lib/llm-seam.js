@@ -125,18 +125,12 @@ export const FINISH_TO_STOP = {
  */
 export const RETRYABLE_FAILURE_CODES = Object.freeze(['TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'EMPTY_RESPONSE']);
 
-/**
- * The retry shape, deliberately the same as the provider policy DSH resolves by default
- * (`dsh-llm/lib/types/retry-policy.js:12-15`: 5 retries, 500 ms initial, 10 s cap, 0.1 jitter) —
- * with a tighter attempt bound, because a run is a bounded operation inside a caller's own
- * timeout rather than a conversation turn that may wait indefinitely.
- */
+/** Initial request plus five retries at 500, 1000, 2000, 4000 and 8000 ms. */
 export const DEFAULT_RETRY = Object.freeze({
-  /** Attempts in total, not retries: 4 attempts means at most 3 retries. */
-  maxAttempts: 4,
+  maxAttempts: 6,
   initialDelayMs: 500,
   maxDelayMs: 10_000,
-  jitterRatio: 0.1,
+  jitterRatio: 0,
 });
 
 /**

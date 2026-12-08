@@ -47,14 +47,9 @@
     border: 1px solid var(--dsw-alias-border-l1, var(--cap-border));
     background: var(--dsw-alias-bg-layer-2, var(--cap-bg));
     color: var(--dsw-alias-label-primary, var(--cap-fg));
-    opacity: 0;
-    transform: translateY(6px) scale(0.95);
-    transform-origin: center center;
-    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-                transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-                border-radius 150ms ease,
+    /* The native window moves and fades the entire capsule as one surface. */
+    transition: border-radius 150ms ease,
                 border-color 150ms ease;
-    will-change: opacity, transform;
   }
   .capsule-shell.multiline {
     align-items: flex-start;
@@ -64,17 +59,6 @@
   }
   .capsule-shell:focus-within {
     border-color: var(--dsw-alias-border-l2, var(--cap-border-focus));
-  }
-  .capsule-shell.open {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-  .capsule-shell.closing {
-    opacity: 0;
-    transform: translateY(5px) scale(0.96);
-    transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1),
-                transform 130ms cubic-bezier(0.4, 0, 1, 1),
-                border-radius 150ms ease;
   }
   .capsule-shell.nudge {
     animation: cap-nudge 220ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
@@ -160,14 +144,13 @@
   applyTheme(snapshot && typeof snapshot.dark === 'boolean' ? snapshot.dark : !document.documentElement.classList.contains('light'));
 
   const measure = () => {
-    const rect = shell.getBoundingClientRect();
     const style = getComputedStyle(shell);
     const radius = parseFloat(style.borderTopLeftRadius) || (shell.classList.contains('multiline') ? 20 : 23);
     const result = {
       kind: 'ready',
       dpr: devicePixelRatio || 1,
-      width: Math.max(240, Math.ceil(rect.width)),
-      height: Math.max(44, Math.ceil(rect.height)),
+      width: Math.max(240, shell.offsetWidth),
+      height: Math.max(44, shell.offsetHeight),
       radius,
     };
     const key = JSON.stringify(result);
@@ -195,17 +178,12 @@
   window.newmateSetScale = () => {};
   window.newmateSetTheme = dark => { applyTheme(Boolean(dark)); };
   window.newmateOpen = () => {
-    shell.classList.remove('closing', 'nudge');
+    shell.classList.remove('nudge');
     autoSize();
     requestAnimationFrame(() => {
-      shell.classList.add('open');
       try { input.focus(); } catch {}
       measure();
     });
-  };
-  window.newmateClose = () => {
-    shell.classList.remove('open');
-    shell.classList.add('closing');
   };
 
   input.addEventListener('compositionstart', () => { composing = true; });
@@ -215,7 +193,6 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      window.newmateClose();
       send({ kind: 'close' });
       return;
     }
@@ -236,7 +213,6 @@
       }
       input.value = '';
       autoSize();
-      window.newmateClose();
       send({ kind: 'submit', text: trimmed });
     }
   });
@@ -244,17 +220,12 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      window.newmateClose();
       send({ kind: 'close' });
     }
   });
   document.addEventListener('contextmenu', event => event.preventDefault());
   if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(shell);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
-  requestAnimationFrame(() => {
-    autoSize();
-    shell.classList.add('open');
-    try { input.focus(); } catch {}
-  });
+  requestAnimationFrame(autoSize);
 })();
 </script></body></html>

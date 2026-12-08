@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { executeOne, readToolSchemas } from '../../../lib/tool-batch.js';
 import { summariseChanges } from './change-digest.js';
+import { isDesktopTool } from './desktop-tools.js';
 
 /**
  * STARTUP MANDATORY CHECK TOOL-RESULT FAMILY.
@@ -67,6 +68,7 @@ export function configuredPretokenChecks(plan, tools, builtin, signal, communica
         if (Object.keys(args).length) throw Error('workspace_file_changes 接收空参数对象');
         return builtin.run();
       }
+      if (isDesktopTool(tool)) throw Error('桌面操作工具只能用于用户明确请求的对话');
       if (NESTED_DISPATCH_TOOLS.has(tool) || /^newmate_(?:comm_|wechat_send_)/.test(tool) || communicationTargets?.has(tool)) {
         throw Error('请选择实际检查工具，调度入口不能作为 pretoken 检查');
       }

@@ -10,8 +10,7 @@ import { detectPresentation, executeOne, readToolSchemas } from '../../lib/tool-
 import { createMemoryContext, retrieveLongTermMemory } from './lib/memory-context.js';
 import { computerUseCaller, withComputerUseCaller, withComputerUseOwner } from '../../lib/cu-caller.js';
 import { createLoopStatus } from './lib/agent-loop.js';
-import { OFFICIAL_CU_TOOLS } from './lib/official-cua-bridge.js';
-import { NEWMATE_SEARCH_TOOL } from './lib/web-search.js';
+import { NATIVE_WEB_ALIASES, OFFICIAL_CU_TOOLS } from './lib/official-cua-bridge.js';
 import { NEWMATE_ASK_TOOL, createAskTool, ASK_MIN_OPTIONS, ASK_MAX_OPTIONS, ASK_QUESTION_MAX_CHARS, ASK_LABEL_MAX_CHARS } from './lib/ask.js';
 import {PROACTIVE_STYLE,proactiveMessageGate} from './lib/proactive-message.js';
 import {todoInput,todoMessageId,nextActivation} from './lib/todo-list.js';
@@ -83,7 +82,7 @@ export const NEWMATE_RUN_TOOLS = Object.freeze([
   'memory_lab_update', 'memory_lab_reindex', 'memory_lab_tag_review', 'memory_lab_tag_apply',
   'shortMemory_add', 'shortMemory_recall', 'shortMemory_where', 'shortMemory_size',
   'newmate_todo_add', 'newmate_todo_list', 'newmate_todo_cancel',
-  'computer_use', 'screen_capture', NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'newmate_task',
+  'computer_use', 'screen_capture', ...Object.keys(NATIVE_WEB_ALIASES), NEWMATE_ASK_TOOL, 'newmate_task',
   'newmate_wechat_send_file', 'newmate_wechat_send_text', 'newmate_attachment_read',
   'newmate_conversation_list', 'newmate_conversation_new', 'newmate_conversation_send', 'newmate_conversation_read',
   CORE_MEMORY_TOOL_NAME, NEWMATE_INTERIM_TOOL,
@@ -102,7 +101,7 @@ export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use', 'screen_capture']
  * background bookkeeping, and a file can never be recalled once it has been sent - which is also why
  * sending one is not something an unprompted self-check may decide to do.
  */
-export const NEWMATE_REQUEST_TOOLS = Object.freeze([...NEWMATE_CU_TOOLS, ...OFFICIAL_CU_TOOLS, NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'newmate_wechat_send_file']);
+export const NEWMATE_REQUEST_TOOLS = Object.freeze([...NEWMATE_CU_TOOLS, ...OFFICIAL_CU_TOOLS, ...Object.keys(NATIVE_WEB_ALIASES), NEWMATE_ASK_TOOL, 'newmate_wechat_send_file']);
 /**
  * The ComputerUse owner a NewMate run binds for its whole duration.
  *
@@ -135,11 +134,12 @@ export function newMateRunTools({ automatic = false, origin, officialCu = false,
 
 function isGeneralHostTool({ name }) {
   return !NEWMATE_RUN_TOOLS.includes(name) && !OFFICIAL_CU_TOOLS.includes(name)
+    && !Object.values(NATIVE_WEB_ALIASES).includes(name)
     && !/^(newmate_|memory_lab_|shortMemory_|agent_api_|heartbeat_)/i.test(name)
     && !['run_code', 'goal_restore', 'compact_context'].includes(name);
 }
 
-export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, onPetExpression = () => {}, officialCua = null, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false, trustedWorkspaceRoots = null, privateTools = {}, communicationFamily = null, extraSources = [] }) {
+export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, onPetExpression = () => {}, officialCua = null, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false, getDesktopTools = () => null, trustedWorkspaceRoots = null, privateTools = {}, communicationFamily = null, extraSources = [] }) {
   const messageSources = createMessageSourceRegistry();
   for (const entry of Array.isArray(extraSources) ? extraSources : []) {
     if (entry && typeof entry === 'object') messageSources.register(entry);
@@ -158,7 +158,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * a READER, so `lib/memory-context.js` never learns how the store is written.
    */
   const core = createCoreMemory(root, now);
-  function runCatalog({ automatic = false, origin } = {}) {
+  function runCatalog({ automatic = false, origin, allowDesktop = !automatic } = {}) {
     let scope;
     try { scope = origin ? agents?.()?.get?.(origin) : undefined; } catch { /* The origin may have closed. */ }
     const presentation = detectPresentation(tools, scope);
@@ -175,14 +175,16 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     }) ?? null;
     const general = presentation === 'ptc' || (origin && !scope)
       ? [] : schemas.filter(entry => isGeneralHostTool(entry) && !communication?.targets.has(entry.name)).map(({ name }) => name);
-    return { scope, reach, presentation, general, schemas,
-      names: newMateRunTools({ automatic, origin, officialCu: hasOfficialCu(), general, communication }),
-      privateTools: communication ? { ...privateTools, ...communication.definitions } : privateTools,
+    const desktopTools = allowDesktop ? getDesktopTools() : null;
+    const names = newMateRunTools({ automatic, origin, officialCu: hasOfficialCu() && !desktopTools, general, communication });
+    return { scope, reach, presentation, general, schemas, desktopTools,
+      names: allowDesktop ? names : names.filter(name => !NEWMATE_CU_TOOLS.includes(name)),
+      privateTools: { ...privateTools, ...communication?.definitions, ...desktopTools },
       communication };
   }
   function inspectionCatalog() {
     const catalog = runCatalog();
-    return { ...catalog, names: newMateRunTools({ officialCu: hasOfficialCu(), communication: catalog.communication })
+    return { ...catalog, names: newMateRunTools({ officialCu: hasOfficialCu() && !catalog.desktopTools, communication: catalog.communication })
       .concat('newmate_task') };
   }
   const nativeMemory = createMemoryContext(root,now,{toolSchemas:(catalog)=>catalog ?? inspectionCatalog(),coreMemory:()=>core.render()});
@@ -578,7 +580,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * The clock that settles the run is started after this, so the live view says 'releasing'
    * while it runs rather than claiming the turn is over.
    */
-  async function releaseComputerUse(taskId) {
+  async function releaseComputerUse(taskId, desktopTool) {
     const usedPluginCu = live.used('computer_use');
     const usedOfficialCu = live.used('cua') || live.used('cua_run_code');
     if (!usedPluginCu && !usedOfficialCu) return;
@@ -590,7 +592,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       if (usedPluginCu) {
         for (const mouse_mode of ['virtual', 'real']) {
           try {
-            await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
+            await withComputerUseOwner(NEWMATE_CU_OWNER, () => desktopTool
+              ? desktopTool.execute({ action: 'takeover_stop', mouse_mode }, { signal: controller.signal })
+              : executeOne(tools, {
               callId: `newmate-release:${taskId}:${mouse_mode}`,
               name: 'computer_use',
               arguments: { action: 'takeover_stop', mouse_mode },
@@ -743,7 +747,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * to summarise must not end up answering something typed into it).
      */
     const forcedProactive=task.kind==='forced_proactive',automatic=task.kind==='measurement'||task.kind==='self_activation'||forcedProactive,delegated=task.kind==='todo_activation',modelSelfActivated=task.kind==='model_self_activation',unsolicited=automatic;activeAutomatic=automatic||delegated||modelSelfActivated;
-    let noReply = false, selfActivateDecision = null;
+    let noReply = false, selfActivateDecision = null, desktopTool = null;
     /**
      * A delegation is SOLICITED: the user asked for that turn at that time, so the 240-character /
      * no-list rule of a proactive message has no business judging the answer. Measured 2026-10-29
@@ -779,10 +783,17 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const currentForRun = store.read();
         const recent = activeEpochMessages(currentForRun);
         const history = automatic?recent.slice(-6).map(({role,text,at,proactive,source})=>({role,text:text.slice(0,500),at,proactive,...(source?{source}:{})})) : recent.slice(-16);
-        const catalog = runCatalog({ automatic, origin: task.origin });
-        const cuaReady = !automatic && !task.localText && officialCua && hasOfficialCu()
+        const allowDesktop = !task.localText && (task.kind === 'chat' || delegated);
+        const catalog = runCatalog({ automatic, origin: task.origin, allowDesktop });
+        desktopTool = catalog.desktopTools?.computer_use;
+        const cuaReady = allowDesktop && officialCua && hasOfficialCu()
           ? await officialCua.prepare()
           : null;
+        if (officialCua?.prepareWeb) {
+          const web = allowDesktop ? await officialCua.prepareWeb() : {};
+          catalog.names = catalog.names.filter(name => !Object.hasOwn(NATIVE_WEB_ALIASES, name) || Object.hasOwn(web, name));
+          Object.assign(catalog.privateTools, web);
+        }
         const runPrivateTools = cuaReady
           ? { ...catalog.privateTools, [cuaReady.toolName]: cuaReady.definition }
           : catalog.privateTools;
@@ -1032,7 +1043,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     } finally {
       // A lease outlives the turn that took it, so it is released HERE, before the task is
       // reported settled: an unattended companion must not leave the desktop in takeover.
-      await releaseComputerUse(task.id);
+      await releaseComputerUse(task.id, desktopTool);
       const settled = store.read().tasks.find(t => t.id === task.id);
       // A settlement bug must never wedge the queue: record it, keep the turn's outcome as it is.
       try{settleInitiativeEvidence(settled && settled.kind==='self_activation' ? settled : task);}
@@ -1409,7 +1420,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     return new Promise((resolve) => {
       const onAbort = () => settleAsk({ ok: false, code: 'question_aborted', error: 'the run was cancelled before the user answered', questionId: id });
       execution?.signal?.addEventListener?.('abort', onAbort, { once: true });
-      pendingAsk = { id, question, options, createdAt: now(), resolve, removeAbort: () => execution?.signal?.removeEventListener?.('abort', onAbort) };
+      pendingAsk = { id, question, options, approval: execution?.approval === true, createdAt: now(), resolve,
+        removeAbort: () => execution?.signal?.removeEventListener?.('abort', onAbort) };
     });
   }
   function answerQuestion(input) {
@@ -1418,13 +1430,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const text = typeof input?.text === 'string' ? input.text.trim() : '';
     let answer = null;
     if (label && pendingAsk.options.some((option) => option.label === label)) answer = { label };
-    else if (text) answer = { text };
-    else return { ok: false, error: '请选择一个选项或输入回答' };
+    else if (text && !pendingAsk.approval) answer = { text };
+    else return { ok: false, error: pendingAsk.approval ? '请选择宿主提供的授权选项' : '请选择一个选项或输入回答' };
     const current = settleAsk({ ok: true, questionId: pendingAsk.id, answer });
     return { ok: true, questionId: current.id, answer };
   }
   function pendingQuestion() {
-    return pendingAsk ? { id: pendingAsk.id, question: pendingAsk.question, options: pendingAsk.options, allowsManual: true, createdAt: pendingAsk.createdAt } : null;
+    return pendingAsk ? { id: pendingAsk.id, question: pendingAsk.question, options: pendingAsk.options,
+      allowsManual: !pendingAsk.approval, approval: pendingAsk.approval, createdAt: pendingAsk.createdAt } : null;
   }
 
   /** The monitor's knobs, read from NewMate's own settings so the settings page and the file agree. */
@@ -1712,7 +1725,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       collect: () => collectStartupChecks(),
       snapshot: () => normalizeStartupChecksSnapshot(store.read().startupChecks),
     },
-    todoAdd(input,execution,source='agent'){const value=todoInput(input,now()),id=randomUUID();store.change(s=>{if(s.todos.length>=2000||s.todos.filter(t=>['pending','delivering'].includes(t.status)).length>=100)throw Error('待办列表已达到容量上限');s.todos.push({id,...value,created:now(),status:'pending',source,origin:computerUseCaller(execution)||undefined});});return{ok:true,todo:store.read().todos.find(t=>t.id===id)};},
+    todoAdd(input,execution,source='agent'){const value=todoInput(input,now()),id=randomUUID(),origin=computerUseCaller(execution);store.change(s=>{if(s.todos.length>=2000||s.todos.filter(t=>['pending','delivering'].includes(t.status)).length>=100)throw Error('待办列表已达到容量上限');s.todos.push({id,...value,created:now(),status:'pending',source,...(origin?{origin}:{})});});return{ok:true,todo:store.read().todos.find(t=>t.id===id)};},
     todoList(){return{ok:true,todos:store.read().todos};},
     todoCancel(id){store.change(s=>{const t=s.todos.find(t=>t.id===id);if(!t||!['pending','failed'].includes(t.status))throw Error('该待办不存在、已投递或正在投递');t.status='cancelled';t.cancelledAt=now();delete t.deferred;});return{ok:true,id};},
     state: store.read, snapshot: store.peek, deliveryBlocker, deliveryReady, newmateIdle, loopStatus: () => live.snapshot(), selfActivationStatus: (s = store.peek()) => s.scheduledSelfActivation || null, ask, answerQuestion, pendingQuestion, enqueue, tick,

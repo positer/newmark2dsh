@@ -63,7 +63,9 @@ export function toPlain(text, limit = 80) {
 export function normalizeReply(raw) {
   const value = typeof raw === 'string' ? raw.trim() : '';
   let parsed = raw && typeof raw === 'object' ? raw : null;
-  if (value.startsWith('{') && value.endsWith('}')) {
+  const fenced = readFencedReply(value);
+  if (fenced) parsed = fenced;
+  else if (value.startsWith('{') && value.endsWith('}')) {
     try { parsed = JSON.parse(value); } catch { /* Fall back to the raw reply. */ }
   }
   const selfActivate = parsed ? normalizeSelfActivate(parsed.selfActivate) : { action: 'none' };
@@ -89,3 +91,15 @@ export function normalizeReply(raw) {
 
 /** The value a bubble or an external channel may show: plain if the run produced one. */
 export const bubbleText = (message) => (message?.plain && String(message.plain).trim()) || toPlain(message?.text || '');
+
+/** Recognize a standalone protocol envelope while preserving ordinary JSON code. */
+export function readFencedReply(text) {
+  const payload = typeof text === 'string' && text.trim().match(/^(`{3,}|~{3,})[ \t]*json[ \t]*\r?\n([\s\S]*?)\r?\n\1[ \t]*$/i)?.[2];
+  if (!payload) return null;
+  try {
+    const value = JSON.parse(payload);
+    if (value?.reply === false || (typeof value?.text === 'string' &&
+      (typeof value.plain === 'string' || typeof value.notify === 'boolean' || value.selfActivate !== undefined))) return value;
+  } catch { /* A malformed envelope remains Markdown. */ }
+  return null;
+}

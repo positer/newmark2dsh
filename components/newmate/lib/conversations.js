@@ -65,14 +65,14 @@ function messageOf(event) {
     const body = content.filter((block) => block?.type === 'text').map((block) => String(block.text ?? '')).join('\n').trim();
     if (!body) return null;
     const source = typeof data.source?.kind === 'string' ? data.source.kind : 'user';
-    return { role: 'user', source, text: body, at: Number.isFinite(event.time) ? event.time : undefined };
+    return { role: 'user', source, text: body, ...(Number.isFinite(event.time) ? { at: event.time } : {}) };
   }
   if (event.type === 'assistant/message') {
     const message = event.data?.message ?? {};
     const content = Array.isArray(message.content) ? message.content : [];
     const body = content.filter((block) => block?.type === 'text').map((block) => String(block.text ?? '')).join('\n').trim();
     if (!body) return null;
-    return { role: 'assistant', source: 'model', text: body, at: Number.isFinite(event.time) ? event.time : undefined };
+    return { role: 'assistant', source: 'model', text: body, ...(Number.isFinite(event.time) ? { at: event.time } : {}) };
   }
   return null;
 }

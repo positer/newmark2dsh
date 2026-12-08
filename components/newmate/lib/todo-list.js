@@ -67,7 +67,8 @@ export function repeatInput(input, anchor) {
   if (weekdays && unit !== 'd') throw Error('按星期重复只支持以天为单位的间隔');
   const minuteOfDay = parsed.at === undefined || parsed.at === null || parsed.at === '' ? undefined : parseClock(parsed.at);
   const anchorClock = new Date(anchor);
-  return { every, unit, weekdays, minuteOfDay: minuteOfDay ?? (weekdays ? anchorClock.getHours() * 60 + anchorClock.getMinutes() : undefined) };
+  const resolvedMinute = minuteOfDay ?? (weekdays ? anchorClock.getHours() * 60 + anchorClock.getMinutes() : undefined);
+  return { every, unit, weekdays, ...(resolvedMinute !== undefined ? { minuteOfDay: resolvedMinute } : {}) };
 }
 
 /** The activation AFTER the one that just fired, or null when the rule can never match again. */

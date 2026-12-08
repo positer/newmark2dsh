@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executeOne, readToolSchemas } from '../../../lib/tool-batch.js';
+import { isDesktopTool } from './desktop-tools.js';
 
 export const COMMUNICATION_FAMILY = '通信工具族';
 export const COMMUNICATION_CONFIG = 'newmate-communication.json';
@@ -100,7 +101,8 @@ export function createCommunicationFamily({ root, tools, getChannel, logger }) {
           || (entry.arguments !== undefined && !object(entry.arguments))
           || (entry.name === CLAWBOT_FILE && entry.tool !== 'clawbot.sendFile')
           || (entry.name === CLAWBOT_TEXT && entry.tool !== 'clawbot.sendText')
-          || (/^(?:newmate_|agent_api_|heartbeat_)/i.test(entry.tool) || entry.tool === 'run_code')) throw Error('通信工具条目无效');
+          || (/^(?:newmate_|agent_api_|heartbeat_)/i.test(entry.tool) || entry.tool === 'run_code'
+            || isDesktopTool(entry.tool))) throw Error('通信工具条目无效');
         names.add(entry.name);
       }
       cached = { raw, entries: plan.tools, targets: new Set(plan.tools.map(entry => entry.tool)) };

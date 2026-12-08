@@ -22,6 +22,8 @@ internal sealed class DshPetMenu : Form {
     private Task initialize;
     private Point anchor;
     private Rectangle petBounds;
+    private Size clippedSize;
+    private float clippedRadius;
     private Point animStartLoc;
     private Point animTargetLoc;
     private double animStartOpacity;
@@ -127,7 +129,8 @@ internal sealed class DshPetMenu : Form {
                     int height = (int)Math.Ceiling(Convert.ToDouble(message["height"]) * dpi);
                     if (width < 120 || width > 1200 || height < 32 || height > 600) throw new InvalidDataException("Invalid capsule geometry");
                     var screen = Screen.FromRectangle(petBounds.Width > 0 ? petBounds : new Rectangle(anchor, new Size(1, 1))).WorkingArea;
-                    Size = new Size(Math.Min(width, screen.Width), Math.Min(height, screen.Height));
+                    var measuredSize = new Size(Math.Min(width, screen.Width), Math.Min(height, screen.Height));
+                    if (Size != measuredSize) Size = measuredSize;
                     Point target = ComputeTargetLocation(screen);
                     animTargetLoc = target;
                     if (animMode == 1) {
@@ -153,6 +156,7 @@ internal sealed class DshPetMenu : Form {
 
     private void UpdateRoundedRegion(float radius) {
         var old = Region;
+        if (old != null && clippedSize == Size && clippedRadius == radius) return;
         using (var path = new GraphicsPath()) {
             if (radius < 1) path.AddRectangle(new Rectangle(Point.Empty, Size));
             else {
@@ -165,6 +169,8 @@ internal sealed class DshPetMenu : Form {
             }
             Region = new Region(path);
         }
+        clippedSize = Size;
+        clippedRadius = radius;
         if (old != null) old.Dispose();
     }
 
@@ -332,12 +338,9 @@ internal sealed class DshPetMenu : Form {
         LastDismissTick = Environment.TickCount;
         if (!Visible) { animMode = 0; animTimer.Stop(); changed(); return; }
         if (animMode == 2) return;
-        if (web.CoreWebView2 != null) {
-            try { web.CoreWebView2.ExecuteScriptAsync("window.newmateClose && window.newmateClose()"); } catch { }
-        }
         animStartLoc = Location;
         animTargetLoc = new Point(Location.X + slideDx, Location.Y + slideDy);
-        animStartOpacity = Opacity > 0 ? Opacity : 1;
+        animStartOpacity = Opacity;
         animTargetOpacity = 0;
         animStartTick = Environment.TickCount;
         animDurationMs = 140;

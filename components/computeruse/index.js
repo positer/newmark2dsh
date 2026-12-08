@@ -1,9 +1,9 @@
 /**
  * Newmark Core — the **ComputerUse component**.
  *
- * Owns the automation backends (Windows and Linux) and the two tools,
- * `computer_use` and `screen_capture`, and publishes
- * `window.__NEWMARK_COMPUTERUSE__` for the Client half.
+ * Owns the desktop automation backends. The host registry exposes virtual
+ * `computer_use`, and the internal NewMate service receives the private desktop
+ * definitions. The Client reads `window.__NEWMARK_COMPUTERUSE__` for the lease.
  *
  * It is an independent Loader row: disabling `newmark-computeruse` retires the
  * whole component — no tools are registered, nothing is published, and the Client
@@ -19,7 +19,6 @@ import { schema } from './lib/schema.js';
 import { embedJson } from './lib/embed.js';
 import { resolveRoot } from './lib/root.js';
 import { installMenuThemeBridge } from './lib/desktop-menu-theme.js';
-import { officialCuActive } from './lib/official-cu-provider.js';
 import { computerUseOwner } from '../../lib/cu-caller.js';
 
 /** The page global this row publishes. */
@@ -55,46 +54,30 @@ export function apply(ctx, config) {
   const root = resolveRoot(config);
   const leaseTtlMs = Number.isFinite(config?.leaseTtlMs) && config.leaseTtlMs > 0 ? Math.floor(config.leaseTtlMs) : 120000;
 
-  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs, isOfficialActive: () => officialCuActive(ctx) });
+  const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs });
   const menuTheme = process.platform === 'win32' ? installMenuThemeBridge(ctx, root) : null;
 
-  const fallbackTools = computeruse.tools(false);
   const [virtualTool] = computeruse.tools(true);
-  const [fallbackTool] = fallbackTools;
-  const execute = (tool, args, execution) => {
-    if (!officialCuActive(ctx)) return tool.execute(args, execution);
-    if (tool.name === virtualTool.name) {
-      // An existing physical lease may straddle a provider switch. Permit only its teardown.
-      if (args?.action === 'takeover_stop' && args.mouse_mode === 'real' && computerUseOwner(execution)) {
-        return fallbackTool.execute({ action: 'takeover_stop', mouse_mode: 'real' }, execution);
-      }
-      return virtualTool.execute(args, execution);
-    }
-    return { ok: false, code: 'official_cu_active', action_applied: false,
-      error: 'Use official DSH Computer Use for physical desktop capture.' };
-  };
-
   ctx.effect(() => {
-    let active;
-    let disposers = [];
-    const refresh = () => {
-      const next = officialCuActive(ctx);
-      if (active === next) return;
-      for (const dispose of disposers) dispose();
-      const definitions = next ? [virtualTool] : fallbackTools;
-      disposers = definitions.map((tool) => ctx.tools.register({
-        ...tool,
-        execute: (args, execution) => execute(tool, args, execution),
-      }));
-      active = next;
-    };
-    refresh();
-    // DSH's provider registry exposes a live getter but no change event.
-    const timer = setInterval(refresh, 500);
-    timer.unref?.();
+    const unregister = ctx.tools.register(virtualTool);
+    const core = ctx.get?.('newmarkComponents');
+    let retired = false;
+    const privateTools = Object.fromEntries(computeruse.tools(false).map(tool => [tool.name, {
+      ...tool,
+      async execute(args, execution) {
+        const releasingLease = tool.name === 'computer_use' && args?.action === 'takeover_stop';
+        const value = computerUseOwner(execution) !== 'newmate' || (retired && !releasingLease)
+          ? { ok: false, code: 'newmate_desktop_scope_required', action_applied: false,
+            error: 'Physical plugin desktop tools require the private NewMate scope.' }
+          : await tool.execute(args, execution);
+        return { __newmarkToolResult: true, outcome: { isError: false, value }, additionalContexts: [] };
+      },
+    }]));
+    if (core) core.newMateDesktopTools = privateTools;
     return () => {
-      clearInterval(timer);
-      for (const dispose of disposers) dispose();
+      retired = true;
+      unregister();
+      if (core?.newMateDesktopTools === privateTools) delete core.newMateDesktopTools;
     };
   }, 'newmark-computeruse-catalog');
 

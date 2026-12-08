@@ -6,10 +6,10 @@ import { resolveRoot } from '../../lib/root.js';
 import { embedJson } from '../../lib/embed.js';
 import { schema } from '../../lib/schema.js';
 import { createNewMateMcp, MCP_ROUTE } from './lib/mcp.js';
-import { createNewMateSearch } from './lib/web-search.js';
 import { createConversationBridge } from './lib/conversations.js';
 import { createAskTool, NEWMATE_ASK_TOOL } from './lib/ask.js';
 import { createOfficialCuaBridge } from './lib/official-cua-bridge.js';
+import { readFencedReply } from './lib/reply-format.js';
 import { coreMemoryDefinition } from './lib/core-memory.js';
 import { interimDefinition } from './lib/interim.js';
 import { createWechatChannel } from './lib/wechat-channel.js';
@@ -66,7 +66,7 @@ export function apply(ctx, config) {
     getMate: () => mate,
     logger: ctx.logger,
   });
-  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
+  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), getDesktopTools: () => core?.newMateDesktopTools, trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
   /**
    * The WeChat ClawBot channel. Driven from the settings page (one button, two states) and
    * independent of the companion switches: it forwards the final reply of a run the WeChat message
@@ -76,14 +76,6 @@ export function apply(ctx, config) {
    */
   const wechat = createWechatChannel({ root: resolveRoot(config), mate, log: (line) => ctx.logger?.info?.(line) });
   ctx.effect(()=>{if(mate.state().settings.companion)companion(true).catch(e=>mate.failure('newmate/pet',e));return()=>{disposed=true;stopDesktopPet('companion_disposed','companion').catch(e=>ctx.logger?.warn?.(e.message));};},'newmate-companion-pet');
-  /**
-   * NewMate's own window onto DSH's native web search. Registered as a tool (not composed into a
-   * run) because an agent-api run can only dispatch names the registry carries; the search
-   * backend is resolved at call time, preferring the host's ctx.web seam and falling back to the
-   * native official provider when the seam is not reachable from a plugin scope.
-   */
-  const search=createNewMateSearch({ services:()=>({ web: typeof ctx.get==='function'?ctx.get('web'):undefined, credentials: typeof ctx.get==='function'?ctx.get('credentials'):undefined }), env:process.env });
-
   /**
    * NewMate's conversation tools: they act on real DSH conversations, so they are private tools of
    * this companion rather than registrations every agent can see. Each service is read lazily, so a
@@ -118,7 +110,6 @@ export function apply(ctx, config) {
    */
   const interim=interimDefinition({services:{mate:()=>mate}});
   privateTools[interim.name]=interim;
-  privateTools.newmate_search = search.definition;
   const mcp=createNewMateMcp({root:resolveRoot(config),mate});
   for(const definition of mcp.definitions)ctx.effect(()=>ctx.tools.register(definition),`newmate-call-${definition.name}`);
   ctx.effect(()=>ctx.tools.register({name:'newmate_mcp_info',description:'Enable the NewMate MCP credential and return its endpoint path and local token file. The token is not returned in chat.',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'object'},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},execute:mcp.info}),'newmate-mcp-info');
@@ -365,8 +356,12 @@ export function apply(ctx, config) {
     try {
       if (req.method === 'GET') {
         const s = mate.snapshot ? mate.snapshot() : mate.state();
-        const { watch: _w, ...rest } = s;
-        body = { ok: true, ...rest, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
+        const { watch: _w, messages, ...rest } = s;
+        const renderedMessages = messages.map(message => {
+          const reply = message.role === 'assistant' ? readFencedReply(message.text) : null;
+          return typeof reply?.text === 'string' ? { ...message, text: reply.text } : message;
+        });
+        body = { ok: true, ...rest, messages: renderedMessages, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
       }
       else if (req.method === 'POST') {
         if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('请求来源无效');

@@ -8,6 +8,7 @@ import { executeOneWithContexts, safeGetTool } from '../../../lib/tool-batch.js'
 import { ASK_LABEL_MAX_CHARS, ASK_MAX_OPTIONS, ASK_MIN_OPTIONS, ASK_QUESTION_MAX_CHARS } from './ask.js';
 
 export const OFFICIAL_CU_TOOLS = Object.freeze(['cua_run_code', 'cua']);
+export const NATIVE_WEB_ALIASES = Object.freeze({ newmate_search: 'web_search', newmate_fetch: 'web_fetch' });
 const CUA_PROMPT_SECTION_NAME = 'computer-use:dsh-cua';
 const SIDE_AGENT_PREFIX = 'newmate-cua-';
 
@@ -110,11 +111,12 @@ function normalizeConsentOptions(q) {
  * screenshot attachments intact.
  */
 export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getMate = () => null,
-  logger, sessionModules = loadSessionModules } = {}) {
+  logger, sessionModules = loadSessionModules, loadHostModule = hostModule } = {}) {
   let handle = null;
   let agent = null;
   let creating = null;
   let disposed = false;
+  let webFallback;
   const registry = () => ctx?.get?.('agents') ?? ctx?.agents;
 
   const syncAgentModel = (target) => {
@@ -141,7 +143,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
         for (const q of Array.isArray(request.questions) ? request.questions : []) {
           const outcome = await mate.ask(
             { question: clampQuestionText(q), options: normalizeConsentOptions(q) },
-            { signal: request.signal },
+            { signal: request.signal, approval: q.intent?.kind === 'approval' },
           );
           if (!outcome?.ok) {
             throw await createCancelledError(outcome?.error || 'The user dismissed the Computer Use approval request');
@@ -155,7 +157,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
           }
         }
         return { answers };
-      }, { global: true })
+      }, { global: true, prepend: true })
     : null;
 
   async function disposeAgent() {
@@ -170,10 +172,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
   }
 
   async function ensureAgent() {
-    if (disposed || !officialCuActive(ctx)) {
-      await disposeAgent();
-      return null;
-    }
+    if (disposed) return null;
     if (agent) {
       const agents = registry();
       const alive = typeof agents?.get === 'function' ? agents.get(agent.id) === agent : true;
@@ -231,10 +230,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
   }
 
   async function prepare() {
-    if (disposed || !officialCuActive(ctx)) {
-      await disposeAgent();
-      return null;
-    }
+    if (disposed || !officialCuActive(ctx)) return null;
     const targetAgent = await ensureAgent();
     if (!targetAgent) return null;
     const def = safeGetTool(ctx?.tools, 'cua_run_code', targetAgent)
@@ -242,16 +238,48 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
     if (!def) return null;
     const guidance = await readGuidance(targetAgent);
     const toolName = String(def.name);
-    const definition = {
-      name: toolName,
+    return { agent: targetAgent, toolName, guidance, definition: bindTool(targetAgent, def, toolName) };
+  }
+
+  async function prepareWeb() {
+    const targetAgent = await ensureAgent();
+    if (!targetAgent) return {};
+    const direct = Object.fromEntries(Object.entries(NATIVE_WEB_ALIASES).flatMap(([alias, name]) => {
+      const def = safeGetTool(ctx?.tools, name, targetAgent);
+      return def ? [[alias, bindTool(targetAgent, def, alias, { web: true })]] : [];
+    }));
+    if (Object.keys(direct).length === Object.keys(NATIVE_WEB_ALIASES).length) return direct;
+    try {
+      const fallback = await (webFallback ??= import('./native-web.js').then(({ createNativeWebFallback }) =>
+        createNativeWebFallback({ ctx, loadHostModule, logger })));
+      const local = await fallback?.(targetAgent, getModel?.(), direct) ?? {};
+      return { ...local, ...direct };
+    } catch (error) {
+      logger?.warn?.(`newmate/web: native tools unavailable: ${error?.message ?? error}`);
+      return direct;
+    }
+  }
+
+  function bindTool(targetAgent, def, alias, { web = false } = {}) {
+    const toolName = def.name;
+    return {
+      name: alias,
       description: String(def.description ?? ''),
       parameters: def.parameters ?? { type: 'object' },
       async execute(args, { signal } = {}) {
-        if (disposed || !officialCuActive(ctx)) {
+        if (disposed || (!web && !officialCuActive(ctx))) {
           throw Object.assign(new Error('Official DSH Computer Use is not active'), { code: 'official_cu_inactive' });
         }
         syncAgentModel(targetAgent);
         const invoke = (opSignal) => {
+          if (web) {
+            const route = getModel?.();
+            const request = targetAgent.session?.requestContext?.();
+            if (route?.provider && route?.model &&
+              (request?.provider !== route.provider || request?.model !== route.model)) {
+              targetAgent.session?.append?.('request/context', { provider: route.provider, model: route.model });
+            }
+          }
           const call = () => executeOneWithContexts(ctx.tools, {
             callId: `newmate-cua:${randomUUID()}`,
             name: toolName,
@@ -277,7 +305,6 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
         };
       },
     };
-    return { agent: targetAgent, toolName, guidance, definition };
   }
 
   async function releaseInputs() {
@@ -298,6 +325,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
 
   return {
     prepare,
+    prepareWeb,
     releaseInputs,
     dispose,
     isOwnedAgent,
