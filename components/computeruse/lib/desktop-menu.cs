@@ -1,4 +1,4 @@
-// Chromium renders the DSH Menu markup and CSS cascade, including plugin overrides.
+// Floating buttonless capsule input host (WebView2 primary + WinForms fallback).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -15,141 +15,524 @@ internal sealed class DshPetMenu : Form {
     private readonly Action<double> choose;
     private readonly Action changed;
     private readonly Action<Point> failed;
-    private readonly Action<string> action;
-    private readonly WebView2 web=new WebView2();
-    private readonly Timer timer=new Timer();
+    private readonly Action<string> submit;
+    private readonly WebView2 web = new WebView2();
+    private readonly Timer timer = new Timer();
+    private readonly Timer animTimer = new Timer();
     private Task initialize;
     private Point anchor;
     private Rectangle petBounds;
-    private double scale;
-    private DateTime revision=DateTime.MinValue;
-    private DateTime attemptedRevision=DateTime.MinValue;
+    private Point animStartLoc;
+    private Point animTargetLoc;
+    private double animStartOpacity;
+    private double animTargetOpacity;
+    private long animStartTick;
+    private int animDurationMs;
+    private int animMode; // 0 = idle, 1 = opening, 2 = closing
+    private int slideDx;
+    private int slideDy = 6;
+    private DateTime revision = DateTime.MinValue;
+    private DateTime attemptedRevision = DateTime.MinValue;
+    private bool loadedWithoutTheme;
     private string documentUri;
-    private bool loading,closed,documentReady;
-    internal string Error="";
-    internal string ThemeHash="";
-    internal bool Open { get { return Visible && Opacity>0; } }
+    private bool loading, closed, documentReady, pendingOpen;
+    private bool darkTheme = true;
+    internal string Error = "";
+    internal string ThemeHash = "";
+    internal int LastDismissTick = unchecked(Environment.TickCount - 10000);
+    internal bool Open { get { return Visible && animMode != 2 && (Opacity > 0 || animMode == 1); } }
     internal bool Ready { get { return documentReady && !loading; } }
 
-    internal DshPetMenu(PetConfig config,Action<double> choose,Action changed,Action<Point> failed,Action<string> action=null) {
-        this.config=config; this.choose=choose; this.changed=changed;this.failed=failed;this.action=action;
-        Text="NewMate · DSH 菜单"; FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
-        // A color-keyed parent makes WebView2's separately composed pixels
-        // click-through. The rounded native Region clips the menu; its interior
-        // must remain an ordinary hit-testable HWND, including the slider track.
-        StartPosition=FormStartPosition.Manual; BackColor=SystemColors.Window;
-        Size=new Size(420,420); Opacity=0;
-        web.Dock=DockStyle.Fill; web.DefaultBackgroundColor=Color.Transparent;
-        web.CreationProperties=new CoreWebView2CreationProperties { UserDataFolder=config.menuCachePath };
+    internal DshPetMenu(PetConfig config, Action<double> choose, Action changed, Action<Point> failed, Action<string> submit = null) {
+        this.config = config;
+        this.choose = choose;
+        this.changed = changed;
+        this.failed = failed;
+        this.submit = submit;
+        Text = "NewMate · 快捷输入";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Color.FromArgb(29, 31, 38);
+        Size = new Size(324, 46);
+        Opacity = 0;
+        web.Dock = DockStyle.Fill;
+        web.DefaultBackgroundColor = Color.Transparent;
+        web.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = config.menuCachePath };
         Controls.Add(web);
-        timer.Interval=300; timer.Tick+=delegate { if(!loading && web.CoreWebView2!=null) Reload(false); };timer.Start();
-        Deactivate+=delegate { if(!loading) Dismiss(); };
-        FormClosing+=delegate(object sender,FormClosingEventArgs e) { if(!closed) {e.Cancel=true;Dismiss();} };
+        timer.Interval = 300;
+        timer.Tick += delegate { if (!loading && web.CoreWebView2 != null) Reload(false); };
+        timer.Start();
+        animTimer.Interval = 15;
+        animTimer.Tick += OnAnimationTick;
+        Deactivate += delegate { if (!loading && Visible && animMode != 2) Dismiss(); };
+        FormClosing += delegate(object sender, FormClosingEventArgs e) { if (!closed) { e.Cancel = true; DismissImmediate(); } };
     }
+
+    internal async void SetTheme(bool dark) {
+        if (darkTheme == dark) return;
+        darkTheme = dark;
+        BackColor = dark ? Color.FromArgb(29, 31, 38) : Color.FromArgb(255, 255, 255);
+        if (documentReady && web.CoreWebView2 != null) {
+            try { await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetTheme(" + (dark ? "true" : "false") + ")"); } catch { }
+        }
+    }
+
     private async Task Initialize() {
         await web.EnsureCoreWebView2Async(null);
-        if(closed)return;
-        var core=web.CoreWebView2;
-        core.Settings.AreDefaultContextMenusEnabled=false; core.Settings.AreDevToolsEnabled=false;
-        core.Settings.AreBrowserAcceleratorKeysEnabled=false; core.Settings.IsStatusBarEnabled=false;
-        core.Settings.IsZoomControlEnabled=false; core.Settings.IsPasswordAutosaveEnabled=false;
-        core.Settings.IsGeneralAutofillEnabled=false;
-        core.PermissionRequested+=delegate(object sender,CoreWebView2PermissionRequestedEventArgs e) { e.State=CoreWebView2PermissionState.Deny; };
-        core.NewWindowRequested+=delegate(object sender,CoreWebView2NewWindowRequestedEventArgs e) {e.Handled=true;};
-        core.NavigationStarting+=delegate(object sender,CoreWebView2NavigationStartingEventArgs e) {
-            if(documentUri==null || !(e.Uri==documentUri || e.Uri.StartsWith(documentUri+"?",StringComparison.Ordinal)))e.Cancel=true;
+        if (closed) return;
+        var core = web.CoreWebView2;
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs e) { e.State = CoreWebView2PermissionState.Deny; };
+        core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
+        core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) {
+            if (documentUri == null || !(e.Uri == documentUri || e.Uri.StartsWith(documentUri + "?", StringComparison.Ordinal))) e.Cancel = true;
         };
-        core.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
-        core.WebResourceRequested+=delegate(object sender,CoreWebView2WebResourceRequestedEventArgs e) {
-            string uri=e.Request.Uri;
-            if(uri.StartsWith("data:",StringComparison.Ordinal) || (documentUri!=null && (uri==documentUri || uri.StartsWith(documentUri+"?",StringComparison.Ordinal))))return;
-            e.Response=core.Environment.CreateWebResourceResponse(new MemoryStream(new byte[0]),403,"Forbidden","");
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs e) {
+            string uri = e.Request.Uri;
+            if (uri.StartsWith("data:", StringComparison.Ordinal) || (documentUri != null && (uri == documentUri || uri.StartsWith(documentUri + "?", StringComparison.Ordinal)))) return;
+            e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(new byte[0]), 403, "Forbidden", "");
         };
-        core.WebMessageReceived+=delegate(object sender,CoreWebView2WebMessageReceivedEventArgs e) {
+        core.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
             try {
-                var message=PetFiles.Json.Deserialize<Dictionary<string,object>>(e.WebMessageAsJson);
-                string kind=Convert.ToString(message["kind"]);
-                if(kind=="close") {Dismiss();return;}
-                if(kind=="action"){string value=Convert.ToString(message["value"]);if(value!="stop-companion"&&value!="settings")return;Dismiss();if(action!=null)action(value);return;}
-                if(kind=="scale") {
-                    double value=Convert.ToDouble(message["value"]);
-                    if(Double.IsNaN(value)||Double.IsInfinity(value)||value<.3||value>3)return;
-                    scale=value;choose(value);return;
+                var message = PetFiles.Json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
+                string kind = Convert.ToString(message["kind"]);
+                if (kind == "close") { Dismiss(); return; }
+                if (kind == "submit") {
+                    string raw = message.ContainsKey("text") ? Convert.ToString(message["text"]) : "";
+                    string trimmed = raw == null ? "" : raw.Replace("\r\n", "\n").Trim();
+                    if (trimmed.Length > 16000) trimmed = trimmed.Substring(0, 16000);
+                    Dismiss();
+                    if (trimmed.Length > 0 && submit != null) submit(trimmed);
+                    return;
                 }
-                if(kind=="ready") {
-                    double dpi=Convert.ToDouble(message["dpr"]);
-                    if(Double.IsNaN(dpi)||Double.IsInfinity(dpi)||dpi<.5||dpi>8)return;
-                    int width=(int)Math.Ceiling(Convert.ToDouble(message["width"])*dpi);
-                    int height=(int)Math.Ceiling(Convert.ToDouble(message["height"])*dpi);
-                    if(width<70 || width>1600 || height<70 || height>1600)throw new InvalidDataException("Invalid menu geometry");
-                    var screen=Screen.FromPoint(anchor).WorkingArea;
-                    Size=new Size(Math.Min(width,screen.Width),Math.Min(height,screen.Height));
-                    Location=new Point(Math.Max(screen.Left,Math.Min(petBounds.Right+8+Width<=screen.Right ? petBounds.Right+8 : petBounds.Left-Width-8,screen.Right-Width)),Math.Max(screen.Top,Math.Min(anchor.Y,screen.Bottom-Height)));
-                    float radius=(float)Math.Max(0,Math.Min(100,Convert.ToDouble(message["radius"])*dpi));
-                    var old=Region;
-                    using(var path=new GraphicsPath()) {
-                        if(radius<1)path.AddRectangle(new Rectangle(Point.Empty,Size));
-                        else {float d=radius*2;path.AddArc(0,0,d,d,180,90);path.AddArc(Width-d,0,d,d,270,90);path.AddArc(Width-d,Height-d,d,d,0,90);path.AddArc(0,Height-d,d,d,90,90);path.CloseFigure();}
-                        Region=new Region(path);
+                if (kind == "scale") {
+                    double value = Convert.ToDouble(message["value"]);
+                    if (Double.IsNaN(value) || Double.IsInfinity(value) || value < .3 || value > 3) return;
+                    if (choose != null) choose(value);
+                    return;
+                }
+                if (kind == "ready") {
+                    double dpi = Convert.ToDouble(message["dpr"]);
+                    if (Double.IsNaN(dpi) || Double.IsInfinity(dpi) || dpi < .5 || dpi > 8) return;
+                    int width = (int)Math.Ceiling(Convert.ToDouble(message["width"]) * dpi);
+                    int height = (int)Math.Ceiling(Convert.ToDouble(message["height"]) * dpi);
+                    if (width < 120 || width > 1200 || height < 32 || height > 600) throw new InvalidDataException("Invalid capsule geometry");
+                    var screen = Screen.FromRectangle(petBounds.Width > 0 ? petBounds : new Rectangle(anchor, new Size(1, 1))).WorkingArea;
+                    Size = new Size(Math.Min(width, screen.Width), Math.Min(height, screen.Height));
+                    Point target = ComputeTargetLocation(screen);
+                    animTargetLoc = target;
+                    if (animMode == 1) {
+                        animStartLoc = new Point(target.X + slideDx, target.Y + slideDy);
+                    } else if (animMode == 0) {
+                        Location = target;
                     }
-                    if(old!=null)old.Dispose();
-                    bool first=loading;loading=false;documentReady=true;Error="";changed();if(!Visible)return;Opacity=1;if(first){Activate();web.Focus();}
+                    float radius = (float)Math.Max(0, Math.Min(100, Convert.ToDouble(message["radius"]) * dpi));
+                    UpdateRoundedRegion(radius);
+                    loading = false;
+                    documentReady = true;
+                    Error = "";
+                    changed();
+                    if (!Visible) return;
+                    if (pendingOpen) {
+                        pendingOpen = false;
+                        StartOpenAnimation();
+                    }
                 }
-            } catch(Exception ex) { Error=ex.Message;loading=false;changed(); }
+            } catch (Exception ex) { Error = ex.Message; loading = false; changed(); }
         };
     }
+
+    private void UpdateRoundedRegion(float radius) {
+        var old = Region;
+        using (var path = new GraphicsPath()) {
+            if (radius < 1) path.AddRectangle(new Rectangle(Point.Empty, Size));
+            else {
+                float d = Math.Min(radius * 2, Math.Min(Width, Height));
+                path.AddArc(0, 0, d, d, 180, 90);
+                path.AddArc(Width - d, 0, d, d, 270, 90);
+                path.AddArc(Width - d, Height - d, d, d, 0, 90);
+                path.AddArc(0, Height - d, d, d, 90, 90);
+                path.CloseFigure();
+            }
+            Region = new Region(path);
+        }
+        if (old != null) old.Dispose();
+    }
+
+    private Point ComputeTargetLocation(Rectangle screen) {
+        Rectangle bounds = petBounds.Width > 0 && petBounds.Height > 0 ? petBounds : new Rectangle(anchor, new Size(1, 1));
+        bool onLeft = bounds.Left - Width - 10 >= screen.Left;
+        int x = onLeft ? bounds.Left - Width - 10 : Math.Min(bounds.Right + 10, screen.Right - Width);
+        if (!onLeft && x + Width > screen.Right) x = screen.Right - Width;
+        slideDx = onLeft ? 10 : -10;
+        slideDy = 6;
+        int yCenter = bounds.Top + (bounds.Height - Height) / 2;
+        int y = Math.Max(screen.Top + 8, Math.Min(yCenter, screen.Bottom - Height - 8));
+        return new Point(Math.Max(screen.Left + 8, x), y);
+    }
+
+    private void StartOpenAnimation() {
+        Rectangle screen = Screen.FromRectangle(petBounds.Width > 0 ? petBounds : new Rectangle(anchor, new Size(1, 1))).WorkingArea;
+        animTargetLoc = ComputeTargetLocation(screen);
+        animStartLoc = new Point(animTargetLoc.X + slideDx, animTargetLoc.Y + slideDy);
+        Location = animStartLoc;
+        animStartOpacity = 0;
+        animTargetOpacity = 1;
+        Opacity = 0;
+        animStartTick = Environment.TickCount;
+        animDurationMs = 180;
+        animMode = 1;
+        animTimer.Start();
+        Activate();
+        web.Focus();
+        if (web.CoreWebView2 != null) {
+            try { web.CoreWebView2.ExecuteScriptAsync("window.newmateOpen && window.newmateOpen()"); } catch { }
+        }
+        changed();
+    }
+
+    private void OnAnimationTick(object sender, EventArgs e) {
+        if (closed || animMode == 0) { animTimer.Stop(); return; }
+        long elapsed = unchecked(Environment.TickCount - animStartTick);
+        double t = animDurationMs <= 0 ? 1.0 : Math.Max(0.0, Math.Min(1.0, (double)elapsed / animDurationMs));
+        double eased = animMode == 1 ? 1.0 - Math.Pow(1.0 - t, 3.0) : t * t;
+        int x = (int)Math.Round(animStartLoc.X + (animTargetLoc.X - animStartLoc.X) * eased);
+        int y = (int)Math.Round(animStartLoc.Y + (animTargetLoc.Y - animStartLoc.Y) * eased);
+        Location = new Point(x, y);
+        Opacity = Math.Max(0.0, Math.Min(1.0, animStartOpacity + (animTargetOpacity - animStartOpacity) * eased));
+        if (t >= 1.0) {
+            int finished = animMode;
+            animMode = 0;
+            animTimer.Stop();
+            if (finished == 2) {
+                Hide();
+                Opacity = 0;
+            } else {
+                Location = animTargetLoc;
+                Opacity = 1;
+                web.Focus();
+            }
+            changed();
+        }
+    }
+
     internal async void Warm() {
-        // Warming creates this window handle and lets WebView2 bring its environment up. That
-        // start-up can leave a HIDDEN menu host holding the desktop foreground, which silently
-        // moves the user's typing target: measured, the takeover's new pet put this window
-        // (title "NewMate · DSH 菜单", IsWindowVisible=false) in the foreground and
-        // scripts/verify-desktop-pet.mjs failed "virtual startup does not activate a desktop
-        // window" on every run. Restoring what the user was actually using costs nothing when
-        // the menu is not being presented, and the presented path is untouched.
-        IntPtr restore=PetNative.GetForegroundWindow();
-        try { var handle=Handle; if(initialize==null)initialize=Initialize();await initialize;if(!closed)Reload(false); }
-        catch(Exception ex){Error=ex.Message;loading=false;changed();}
-        finally { try { if(!closed&&!Visible&&PetNative.GetForegroundWindow()==Handle)PetNative.SetForegroundWindow(restore); } catch(ObjectDisposedException) { } }
-    }
-    internal async void Present(Point point,double selected,Rectangle bounds) {
-        anchor=point;petBounds=bounds;scale=selected;loading=true;Opacity=0;Location=point;
+        IntPtr restore = PetNative.GetForegroundWindow();
         try {
-            Show();if(initialize==null)initialize=Initialize();await initialize;
-            if(closed)return;
-            if(documentReady && File.GetLastWriteTimeUtc(config.menuThemePath)==revision){
-                var screen=Screen.FromPoint(anchor).WorkingArea;
-                Location=new Point(Math.Max(screen.Left,Math.Min(petBounds.Right+8+Width<=screen.Right?petBounds.Right+8:petBounds.Left-Width-8,screen.Right-Width)),Math.Max(screen.Top,Math.Min(anchor.Y,screen.Bottom-Height)));
-                loading=false;Opacity=1;Activate();web.Focus();changed();
-            }else Reload(!documentReady);
-        } catch(Exception ex) { Error=ex.Message;loading=false;Hide();changed();failed(anchor); }
+            var handle = Handle;
+            if (initialize == null) initialize = Initialize();
+            await initialize;
+            if (!closed) Reload(false);
+        } catch (Exception ex) { Error = ex.Message; loading = false; changed(); }
+        finally {
+            try {
+                if (!closed && !Visible && PetNative.GetForegroundWindow() == Handle) PetNative.SetForegroundWindow(restore);
+            } catch (ObjectDisposedException) { }
+        }
     }
+
+    internal async void Present(Point point, double selected, Rectangle bounds) {
+        anchor = point;
+        petBounds = bounds;
+        animMode = 0;
+        animTimer.Stop();
+        loading = true;
+        pendingOpen = true;
+        Opacity = 0;
+        Rectangle screen = Screen.FromRectangle(bounds.Width > 0 ? bounds : new Rectangle(point, new Size(1, 1))).WorkingArea;
+        Location = ComputeTargetLocation(screen);
+        try {
+            Show();
+            if (initialize == null) initialize = Initialize();
+            await initialize;
+            if (closed) return;
+            bool hasTheme = !String.IsNullOrEmpty(config.menuThemePath) && File.Exists(config.menuThemePath);
+            bool sameTheme = hasTheme ? File.GetLastWriteTimeUtc(config.menuThemePath) == revision : loadedWithoutTheme;
+            if (documentReady && sameTheme) {
+                loading = false;
+                pendingOpen = false;
+                StartOpenAnimation();
+            } else {
+                Reload(!documentReady);
+            }
+        } catch (Exception ex) {
+            Error = ex.Message;
+            loading = false;
+            pendingOpen = false;
+            Hide();
+            changed();
+            failed(anchor);
+        }
+    }
+
     private void Reload(bool force) {
         try {
-            var stamp=File.GetLastWriteTimeUtc(config.menuThemePath);
-            if(!force && (stamp==revision || (!documentReady && stamp==attemptedRevision)))return;
-            attemptedRevision=stamp;
-            var snapshot=PetFiles.Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(config.menuThemePath));
-            if(!Convert.ToString(snapshot["html"]).Contains("data-newmate-action"))throw new InvalidDataException("Menu snapshot requires configuration actions");
-            snapshot["currentScale"]=scale;
-            string json=PetFiles.Json.Serialize(snapshot).Replace("<","\\u003c").Replace("\u2028","\\u2028").Replace("\u2029","\\u2029");
-            string nonce=Guid.NewGuid().ToString("N");
-            string html=File.ReadAllText(config.menuShellPath).Replace("__NEWMATE_NONCE__",nonce).Replace("__NEWMATE_SNAPSHOT__",json);
-            string file=Path.Combine(config.directory,"menu.html");File.WriteAllText(file,html,Encoding.UTF8);
-            documentUri=new Uri(file).AbsoluteUri;loading=true;documentReady=false;revision=stamp;
-            ThemeHash=snapshot.ContainsKey("hash") ? Convert.ToString(snapshot["hash"]) : "";
-            web.CoreWebView2.Navigate(documentUri+"?revision="+DateTime.UtcNow.Ticks);
-        } catch(Exception ex) {bool presented=Visible;Error=ex.Message;loading=false;Hide();changed();if(presented)failed(anchor);}
+            if (String.IsNullOrEmpty(config.menuShellPath) || !File.Exists(config.menuShellPath)) {
+                throw new InvalidDataException("Capsule shell missing");
+            }
+            bool hasTheme = !String.IsNullOrEmpty(config.menuThemePath) && File.Exists(config.menuThemePath);
+            DateTime stamp = hasTheme ? File.GetLastWriteTimeUtc(config.menuThemePath) : DateTime.MinValue;
+            if (!force) {
+                if (hasTheme && (stamp == revision || (!documentReady && stamp == attemptedRevision))) return;
+                if (!hasTheme && loadedWithoutTheme) return;
+            }
+            attemptedRevision = stamp;
+            Dictionary<string, object> snapshot = null;
+            if (hasTheme) {
+                try {
+                    snapshot = PetFiles.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(config.menuThemePath));
+                } catch { snapshot = null; }
+            }
+            if (snapshot == null) {
+                snapshot = new Dictionary<string, object>();
+                snapshot["version"] = 1;
+                snapshot["css"] = "";
+                snapshot["htmlAttributes"] = new Dictionary<string, object>();
+                snapshot["bodyAttributes"] = new Dictionary<string, object>();
+            }
+            snapshot["dark"] = darkTheme;
+            string json = PetFiles.Json.Serialize(snapshot).Replace("<", "\\u003c").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
+            string nonce = Guid.NewGuid().ToString("N");
+            string html = File.ReadAllText(config.menuShellPath).Replace("__NEWMATE_NONCE__", nonce).Replace("__NEWMATE_SNAPSHOT__", json);
+            string file = Path.Combine(config.directory, "menu.html");
+            File.WriteAllText(file, html, Encoding.UTF8);
+            documentUri = new Uri(file).AbsoluteUri;
+            loading = true;
+            documentReady = false;
+            revision = stamp;
+            loadedWithoutTheme = !hasTheme;
+            ThemeHash = snapshot.ContainsKey("hash") ? Convert.ToString(snapshot["hash"]) : "";
+            web.CoreWebView2.Navigate(documentUri + "?revision=" + DateTime.UtcNow.Ticks);
+        } catch (Exception ex) {
+            bool presented = Visible;
+            Error = ex.Message;
+            loading = false;
+            pendingOpen = false;
+            Hide();
+            changed();
+            if (presented) failed(anchor);
+        }
     }
-    internal async void UpdateScale(double value) {
-        scale=value;
-        if(!Open || loading || web.CoreWebView2==null)return;
-        try { await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetScale("+value.ToString(System.Globalization.CultureInfo.InvariantCulture)+")"); }
-        catch(Exception ex){Error=ex.Message;}
+
+    internal void UpdateScale(double value) { }
+
+    internal void Dismiss() {
+        if (closed) return;
+        loading = false;
+        pendingOpen = false;
+        LastDismissTick = Environment.TickCount;
+        if (!Visible) { animMode = 0; animTimer.Stop(); changed(); return; }
+        if (animMode == 2) return;
+        if (web.CoreWebView2 != null) {
+            try { web.CoreWebView2.ExecuteScriptAsync("window.newmateClose && window.newmateClose()"); } catch { }
+        }
+        animStartLoc = Location;
+        animTargetLoc = new Point(Location.X + slideDx, Location.Y + slideDy);
+        animStartOpacity = Opacity > 0 ? Opacity : 1;
+        animTargetOpacity = 0;
+        animStartTick = Environment.TickCount;
+        animDurationMs = 140;
+        animMode = 2;
+        animTimer.Start();
+        changed();
     }
-    internal void Dismiss() {if(closed)return;loading=false;Hide();changed();}
+
+    internal void DismissImmediate() {
+        if (closed) return;
+        loading = false;
+        pendingOpen = false;
+        animMode = 0;
+        animTimer.Stop();
+        LastDismissTick = Environment.TickCount;
+        Hide();
+        Opacity = 0;
+        changed();
+    }
+
     protected override void Dispose(bool disposing) {
-        closed=true;
-        if(disposing){timer.Stop();timer.Dispose();web.Dispose();}
+        closed = true;
+        if (disposing) { timer.Stop(); timer.Dispose(); animTimer.Stop(); animTimer.Dispose(); web.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class NativeCapsuleInput : Form {
+    private readonly TextBox box = new TextBox();
+    private readonly Timer animTimer = new Timer();
+    private readonly Action<string> submit;
+    private readonly Action changed;
+    private bool darkTheme = true;
+    private bool closed;
+    private int animMode;
+    private Point animStartLoc, animTargetLoc;
+    private double animStartOpacity, animTargetOpacity;
+    private long animStartTick;
+    private int animDurationMs;
+    private int slideDx = -10, slideDy = 6;
+    internal int LastDismissTick = unchecked(Environment.TickCount - 10000);
+    internal bool Open { get { return Visible && animMode != 2 && (Opacity > 0 || animMode == 1); } }
+
+    internal NativeCapsuleInput(Action<string> submit, Action changed) {
+        this.submit = submit;
+        this.changed = changed;
+        Text = "NewMate · 快捷输入";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        Size = new Size(320, 46);
+        Padding = new Padding(16, 11, 16, 11);
+        Opacity = 0;
+        box.BorderStyle = BorderStyle.None;
+        box.Multiline = true;
+        box.AcceptsReturn = true;
+        box.WordWrap = true;
+        box.Dock = DockStyle.Fill;
+        box.Font = new Font("Microsoft YaHei UI", 10f);
+        box.KeyDown += OnBoxKeyDown;
+        box.TextChanged += delegate { ResizeToContent(); };
+        Controls.Add(box);
+        Paint += OnPaintCapsule;
+        Deactivate += delegate { if (Visible && animMode != 2) Dismiss(); };
+        FormClosing += delegate(object s, FormClosingEventArgs e) { if (!closed) { e.Cancel = true; Hide(); } };
+        animTimer.Interval = 15;
+        animTimer.Tick += OnAnimTick;
+        ApplyTheme(true);
+    }
+
+    internal void ApplyTheme(bool dark) {
+        darkTheme = dark;
+        BackColor = dark ? Color.FromArgb(29, 31, 38) : Color.FromArgb(255, 255, 255);
+        ForeColor = dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(17, 24, 39);
+        box.BackColor = BackColor;
+        box.ForeColor = ForeColor;
+        Invalidate();
+    }
+
+    private void OnBoxKeyDown(object sender, KeyEventArgs e) {
+        if (e.KeyCode == Keys.Escape) {
+            e.SuppressKeyPress = true;
+            Dismiss();
+            return;
+        }
+        if (e.KeyCode == Keys.Enter && !e.Shift && !e.Control && !e.Alt) {
+            e.SuppressKeyPress = true;
+            string text = (box.Text ?? "").Replace("\r\n", "\n").Trim();
+            if (text.Length == 0) return;
+            if (text.Length > 16000) text = text.Substring(0, 16000);
+            box.Clear();
+            Dismiss();
+            if (submit != null) submit(text);
+        }
+    }
+
+    private void ResizeToContent() {
+        int lines = Math.Max(1, Math.Min(4, box.GetLineFromCharIndex(box.TextLength) + 1));
+        int h = Math.Min(132, 22 + lines * 24);
+        if (Height != h) {
+            Height = h;
+            ApplyPillRegion();
+        }
+    }
+
+    private void ApplyPillRegion() {
+        var old = Region;
+        using (var path = new GraphicsPath()) {
+            float r = Math.Min(23, Height / 2f);
+            float d = r * 2;
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(Width - d, 0, d, d, 270, 90);
+            path.AddArc(Width - d, Height - d, d, d, 0, 90);
+            path.AddArc(0, Height - d, d, d, 90, 90);
+            path.CloseFigure();
+            Region = new Region(path);
+        }
+        if (old != null) old.Dispose();
+    }
+
+    private void OnPaintCapsule(object sender, PaintEventArgs e) {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Color border = darkTheme ? Color.FromArgb(62, 66, 78) : Color.FromArgb(215, 220, 228);
+        using (var pen = new Pen(border, 1.5f))
+        using (var path = new GraphicsPath()) {
+            float r = Math.Min(22, (Height - 2) / 2f);
+            float d = r * 2;
+            path.AddArc(1, 1, d, d, 180, 90);
+            path.AddArc(Width - 2 - d, 1, d, d, 270, 90);
+            path.AddArc(Width - 2 - d, Height - 2 - d, d, d, 0, 90);
+            path.AddArc(1, Height - 2 - d, d, d, 90, 90);
+            path.CloseFigure();
+            e.Graphics.DrawPath(pen, path);
+        }
+    }
+
+    internal void Present(Rectangle bounds) {
+        ApplyPillRegion();
+        Rectangle screen = Screen.FromRectangle(bounds).WorkingArea;
+        bool onLeft = bounds.Left - Width - 10 >= screen.Left;
+        int x = onLeft ? bounds.Left - Width - 10 : Math.Min(bounds.Right + 10, screen.Right - Width);
+        slideDx = onLeft ? 10 : -10;
+        slideDy = 6;
+        int y = Math.Max(screen.Top + 8, Math.Min(bounds.Top + (bounds.Height - Height) / 2, screen.Bottom - Height - 8));
+        animTargetLoc = new Point(Math.Max(screen.Left + 8, x), y);
+        animStartLoc = new Point(animTargetLoc.X + slideDx, animTargetLoc.Y + slideDy);
+        Location = animStartLoc;
+        Opacity = 0;
+        animStartOpacity = 0;
+        animTargetOpacity = 1;
+        animStartTick = Environment.TickCount;
+        animDurationMs = 170;
+        animMode = 1;
+        Show();
+        Activate();
+        box.Focus();
+        animTimer.Start();
+        if (changed != null) changed();
+    }
+
+    internal void Dismiss() {
+        LastDismissTick = Environment.TickCount;
+        if (!Visible || animMode == 2) return;
+        animStartLoc = Location;
+        animTargetLoc = new Point(Location.X + slideDx, Location.Y + slideDy);
+        animStartOpacity = Opacity > 0 ? Opacity : 1;
+        animTargetOpacity = 0;
+        animStartTick = Environment.TickCount;
+        animDurationMs = 130;
+        animMode = 2;
+        animTimer.Start();
+        if (changed != null) changed();
+    }
+
+    private void OnAnimTick(object sender, EventArgs e) {
+        if (closed || animMode == 0) { animTimer.Stop(); return; }
+        long elapsed = unchecked(Environment.TickCount - animStartTick);
+        double t = animDurationMs <= 0 ? 1.0 : Math.Max(0.0, Math.Min(1.0, (double)elapsed / animDurationMs));
+        double eased = animMode == 1 ? 1.0 - Math.Pow(1.0 - t, 3.0) : t * t;
+        Location = new Point((int)Math.Round(animStartLoc.X + (animTargetLoc.X - animStartLoc.X) * eased), (int)Math.Round(animStartLoc.Y + (animTargetLoc.Y - animStartLoc.Y) * eased));
+        Opacity = Math.Max(0.0, Math.Min(1.0, animStartOpacity + (animTargetOpacity - animStartOpacity) * eased));
+        if (t >= 1.0) {
+            int done = animMode;
+            animMode = 0;
+            animTimer.Stop();
+            if (done == 2) { Hide(); Opacity = 0; }
+            else { Location = animTargetLoc; Opacity = 1; box.Focus(); }
+            if (changed != null) changed();
+        }
+    }
+
+    protected override void Dispose(bool disposing) {
+        closed = true;
+        if (disposing) { animTimer.Stop(); animTimer.Dispose(); box.Dispose(); }
         base.Dispose(disposing);
     }
 }

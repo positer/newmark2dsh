@@ -41,8 +41,32 @@ func petLayout(_ image:NSImage,multiplier:Double)->(NSSize,NSRect){let width=max
     override func rightMouseDown(with event:NSEvent){menuRequested?(event)}
 }
 @MainActor final class PreviewWindow:NSWindow {var closed:()->Void = {};override func cancelOperation(_ sender:Any?){closed()}}
-@MainActor final class PetHost:NSObject,NSApplicationDelegate {
-    var config:[String:Any]=[:],mode:[String:Any]=[:],directory="",owner:pid_t=0,panel:NSPanel?,preview:PreviewWindow?,imageView:PetImage?,previewImage:NSImageView?,previewLabel:NSTextField?,bubble:NSPanel?,lastNotice="",timer:Timer?,animationTimer:Timer?,pendingClick:DispatchWorkItem?,started=ProcessInfo.processInfo.systemUptime,previewVersion="",sizeMultiplier=1.0
+@MainActor final class CapsulePanel:NSPanel {
+    override var canBecomeKey:Bool{true}
+    override var canBecomeMain:Bool{false}
+    var dismissHandler:(()->Void)?
+    override func cancelOperation(_ sender:Any?){dismissHandler?()}
+}
+@MainActor final class CapsuleTextView:NSTextView {
+    var onSubmit:((String)->Void)?,onEscape:(()->Void)?,onResize:(()->Void)?
+    override func keyDown(with event:NSEvent){
+        if event.keyCode==53 { onEscape?(); return }
+        if event.keyCode==36 || event.keyCode==76 {
+            if hasMarkedText() { super.keyDown(with:event); return }
+            if event.modifierFlags.contains(.shift) {
+                insertNewlineIgnoringFieldEditor(nil); onResize?(); return
+            }
+            if !event.modifierFlags.intersection([.command,.control,.option]).isEmpty { super.keyDown(with:event); return }
+            let trimmed=string.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            if !trimmed.isEmpty { string=""; onResize?(); onSubmit?(trimmed) }
+            return
+        }
+        super.keyDown(with:event); onResize?()
+    }
+    override func didChangeText(){ super.didChangeText(); onResize?() }
+}
+@MainActor final class PetHost:NSObject,NSApplicationDelegate,NSWindowDelegate {
+    var config:[String:Any]=[:],mode:[String:Any]=[:],directory="",owner:pid_t=0,panel:NSPanel?,preview:PreviewWindow?,imageView:PetImage?,previewImage:NSImageView?,previewLabel:NSTextField?,bubble:NSPanel?,capsule:CapsulePanel?,capsuleText:CapsuleTextView?,submittedInputs:[[String:Any]]=[],lastNotice="",timer:Timer?,animationTimer:Timer?,pendingClick:DispatchWorkItem?,started=ProcessInfo.processInfo.systemUptime,previewVersion="",sizeMultiplier=1.0
     func read(_ name:String)->[String:Any]{guard let data=try? Data(contentsOf:URL(fileURLWithPath:directory+"/"+name)),let value=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else{return[:]};return value}
     func write(_ name:String,_ value:[String:Any]){if let data=try? JSONSerialization.data(withJSONObject:value){try? data.write(to:URL(fileURLWithPath:directory+"/"+name),options:.atomic)}}
     func applicationDidFinishLaunching(_ notification:Notification){
@@ -81,9 +105,57 @@ func petLayout(_ image:NSImage,multiplier:Double)->(NSSize,NSRect){let width=max
         let button=NSButton(title:text,target:self,action:#selector(bubbleClick));button.frame=NSRect(x:10,y:8,width:280,height:64);button.isBordered=false;button.lineBreakMode = .byWordWrapping;button.font = .systemFont(ofSize:13);window.contentView=button;bubble=window;window.orderFrontRegardless()
     }
     @objc func bubbleClick(){bubble?.orderOut(nil);bubble=nil;openChat()}
-    func configurationMenu(_ event:NSEvent){pendingClick?.cancel();guard let view=imageView else{return};let menu=NSMenu(),quit=NSMenuItem(title:"退出陪伴",action:#selector(stopCompanion),keyEquivalent:""),settings=NSMenuItem(title:"打开设置",action:#selector(openSettings),keyEquivalent:"");quit.target=self;settings.target=self;quit.isEnabled=mode["companion"] as? Bool==true;menu.autoenablesItems=false;menu.addItem(quit);menu.addItem(settings);NSMenu.popUpContextMenu(menu,with:event,for:view)}
-    @objc func stopCompanion(){write("companion-command.json",["id":UUID().uuidString,"action":"stop-companion"])}
-    @objc func openSettings(){openChat("settings")}
+    func configurationMenu(_ event:NSEvent){
+        pendingClick?.cancel()
+        if let cap=capsule,cap.isVisible { dismissCapsule(); return }
+        guard let pet=panel else{return}
+        let dark=mode["bubbleDark"] as? Bool ?? true
+        let screen=NSScreen.screens.first(where:{$0.frame.intersects(pet.frame)}) ?? NSScreen.main
+        let visible=screen?.visibleFrame ?? pet.frame
+        let width:CGFloat=320,height:CGFloat=46
+        let onLeft=pet.frame.minX-width-10>=visible.minX
+        let x=onLeft ? pet.frame.minX-width-10:min(pet.frame.maxX+10,visible.maxX-width)
+        let y=max(visible.minY+8,min(pet.frame.midY-height/2,visible.maxY-height-8))
+        let target=NSRect(x:x,y:y,width:width,height:height)
+        let win:CapsulePanel
+        if let existing=capsule { win=existing }
+        else {
+            win=CapsulePanel(contentRect:target,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            win.isOpaque=false;win.backgroundColor = .clear;win.hasShadow=true;win.level = .floating
+            win.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary];win.isReleasedWhenClosed=false;win.delegate=self
+            win.dismissHandler={[weak self] in self?.dismissCapsule()}
+            let box=NSView(frame:NSRect(origin:.zero,size:target.size));box.wantsLayer=true;box.layer?.cornerRadius=23;box.layer?.borderWidth=1
+            let tv=CapsuleTextView(frame:NSRect(x:16,y:11,width:width-32,height:24))
+            tv.drawsBackground=false;tv.isRichText=false;tv.font = .systemFont(ofSize:13.5);tv.textContainerInset=NSSize(width:0,height:2)
+            tv.autoresizingMask=[.width,.height]
+            tv.onSubmit={[weak self] text in self?.submitCapsuleInput(text)}
+            tv.onEscape={[weak self] in self?.dismissCapsule()}
+            box.addSubview(tv);win.contentView=box;capsule=win;capsuleText=tv
+        }
+        if let layer=win.contentView?.layer {
+            layer.backgroundColor=(dark ? NSColor(calibratedWhite:0.12,alpha:0.96):NSColor(calibratedWhite:1.0,alpha:0.98)).cgColor
+            layer.borderColor=(dark ? NSColor(calibratedWhite:1.0,alpha:0.14):NSColor(calibratedWhite:0.1,alpha:0.14)).cgColor
+        }
+        capsuleText?.textColor=dark ? .white : .black
+        let start=NSRect(x:target.minX+(onLeft ? 8:-8),y:target.minY-4,width:target.width,height:target.height)
+        win.alphaValue=0;win.setFrame(start,display:true);win.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps:true)
+        if let tv=capsuleText { win.makeFirstResponder(tv) }
+        NSAnimationContext.runAnimationGroup{ctx in ctx.duration=0.18;ctx.timingFunction=CAMediaTimingFunction(name:.easeOut);win.animator().alphaValue=1;win.animator().setFrame(target,display:true)}
+    }
+    func dismissCapsule(){
+        guard let win=capsule,win.isVisible else{return}
+        let end=NSRect(x:win.frame.minX,y:win.frame.minY-4,width:win.frame.width,height:win.frame.height)
+        NSAnimationContext.runAnimationGroup({ctx in ctx.duration=0.13;ctx.timingFunction=CAMediaTimingFunction(name:.easeIn);win.animator().alphaValue=0;win.animator().setFrame(end,display:true)},completionHandler:{win.orderOut(nil)})
+    }
+    func windowDidResignKey(_ notification:Notification){ if let win=capsule,notification.object as AnyObject? === win { dismissCapsule() } }
+    func submitCapsuleInput(_ text:String){
+        dismissCapsule()
+        let trimmed=String(text.prefix(16000));if trimmed.isEmpty{return}
+        submittedInputs.append(["id":UUID().uuidString,"text":trimmed,"at":ISO8601DateFormatter().string(from:Date())])
+        if submittedInputs.count>32 { submittedInputs.removeFirst(submittedInputs.count-32) }
+        if let data=try? JSONSerialization.data(withJSONObject:submittedInputs){try? data.write(to:URL(fileURLWithPath:directory+"/pet-inputs.json"),options:.atomic)}
+    }
     func tick(){
         if kill(owner,0) != 0 || FileManager.default.fileExists(atPath:directory+"/stop"){NSApplication.shared.terminate(nil);return}
         refreshSize();mode=read("mode.json");NSApplication.shared.appearance=NSAppearance(named:mode["bubbleDark"] as? Bool==false ? .aqua:.darkAqua);if mode["cu"] as? Bool != true{closePreview()};if mode["companion"] as? Bool != true{bubble?.orderOut(nil);bubble=nil};let reader=(mode["readerUntil"] as? Double ?? 0)>Date().timeIntervalSince1970*1000
@@ -96,6 +168,6 @@ func petLayout(_ image:NSImage,multiplier:Double)->(NSSize,NSRect){let width=max
         let session=CGSessionCopyCurrentDictionary() as? [String:Any],active=session?[kCGSessionOnConsoleKey as String] as? Bool==true && NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow",idleMs=min(idle,keyIdle)*1000
         write("status.json",["pid":ProcessInfo.processInfo.processIdentifier,"utc":ISO8601DateFormatter().string(from:Date()),"bounds":["x":rect.minX,"y":rect.minY,"width":rect.width,"height":rect.height],"companion":mode["companion"] as? Bool ?? false,"cu":mode["cu"] as? Bool ?? false,"outline_active":imageView?.outlined ?? false,"size_multiplier":sizeMultiplier,"paint_bounds":["x":imageView?.spriteRect.minX ?? 0,"y":imageView?.spriteRect.minY ?? 0,"width":imageView?.spriteRect.width ?? 0,"height":imageView?.spriteRect.height ?? 0],"outline_renderer":"alpha-contour-wave","outline_cycle_ms":3000,"outline_rendered_frames":imageView?.renderedFrames ?? 0,"viewer_expanded":preview != nil,"input_forwarding":false,"reader_focused":reader,"input_idle_ms":idleMs.isFinite ? min(idleMs,86400000):0,"user_desktop_active":active,"bubble_visible":bubble != nil,"bubble_dark":mode["bubbleDark"] as? Bool ?? true,"notification_last_id":lastNotice,"notification_count":0])
     }
-    func applicationWillTerminate(_ notification:Notification){timer?.invalidate();animationTimer?.invalidate();pendingClick?.cancel();closePreview();bubble?.orderOut(nil);panel?.orderOut(nil)}
+    func applicationWillTerminate(_ notification:Notification){timer?.invalidate();animationTimer?.invalidate();pendingClick?.cancel();closePreview();capsule?.orderOut(nil);bubble?.orderOut(nil);panel?.orderOut(nil)}
 }
 @main @MainActor struct MacPet {static func main(){let app=NSApplication.shared,host=PetHost();app.setActivationPolicy(.accessory);app.delegate=host;withExtendedLifetime(host){app.run()}}}

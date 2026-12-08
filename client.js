@@ -2720,9 +2720,38 @@ function readPageGlobals() {
        scrolling page; the NewMate panel has none, so without this the page was the direct child
        of a pane that sizes to content. Same padding as the settings page it replaces. */
     .nmc-mount{box-sizing:border-box;height:100%;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;padding:24px}
+    .nmc-shell{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px;align-items:start;min-width:0}
+    .nmc-nav{display:grid;gap:6px;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);min-width:0;position:sticky;top:8px}
+    .nmc-nav-group{display:grid;gap:3px}
+    .nmc-page .nmc-nav-l1{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;text-align:left;transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-page .nmc-nav-l1:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+    .nmc-page .nmc-nav-l1[data-active="true"]{color:var(--dsw-alias-label-primary)}
+    .nmc-page .nmc-nav-l1:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+    .nmc-nav-l1-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .nmc-nav-chevron{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);flex:0 0 auto}
+    .nmc-nav-l2-list{list-style:none;margin:0;padding:0 0 4px 10px;display:grid;gap:2px}
+    .nmc-page .nmc-nav-l2{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);cursor:pointer;text-align:left;transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-page .nmc-nav-l2:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+    .nmc-page .nmc-nav-l2[aria-current="page"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12)}
+    .nmc-page .nmc-nav-l2:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+    .nmc-nav-badge{padding:1px 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:0 0 auto}
+    .nmc-stage{display:grid;gap:14px;min-width:0}
+    .nmc-stage-head{display:grid;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+    .nmc-crumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary)}
+    .nmc-crumb-sep{color:var(--dsw-alias-label-tertiary)}
+    .nmc-page .nmc-crumb-link{padding:0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);cursor:pointer}
+    .nmc-page .nmc-crumb-link:hover{color:var(--dsw-alias-label-primary)}
+    .nmc-page .nmc-crumb-link:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+    .nmc-crumb-current{font:var(--dsw-font-xxs-strong-12);color:var(--dsw-alias-label-primary)}
+    .nmc-subtabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .nmc-page .nmc-subtab{min-height:28px;padding:0 11px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);cursor:pointer;white-space:nowrap;transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-page .nmc-subtab:hover{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
+    .nmc-page .nmc-subtab[aria-selected="true"]{background:var(--dsw-alias-interactive-bg-active);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12)}
+    .nmc-page .nmc-subtab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
     .nmc-card .newmate-size-control{width:100%;padding:0}
     .nmc-card .newmate-size-heading{margin-bottom:14px}
-    @media(max-width:640px){.nmc-page{gap:22px}.nmc-title{font:var(--dsw-font-m-18)}.nmc-row{min-height:0;padding:12px}.nmc-list{grid-template-columns:1fr}}
+    @media(max-width:720px){.nmc-shell{grid-template-columns:1fr;gap:14px}.nmc-nav{position:static;padding:8px}.nmc-list{grid-template-columns:1fr}}
+    @media(max-width:640px){.nmc-page{gap:22px}.nmc-title{font:var(--dsw-font-m-18)}.nmc-row{min-height:0;padding:12px}}
 `;
         /**
          * The shell's own component rows, which this bundle's page replaces.
@@ -2772,7 +2801,8 @@ function readPageGlobals() {
         }
 
         /** The page frame every configuration surface is rendered inside. */
-        function ConfigPage({ title, subtitle, mark, actions, sections, suppressRows }) {
+        function ConfigPage({ title, subtitle, mark, actions, navigation, stageHead, sections, suppressRows }) {
+          const body = Array.isArray(sections) ? sections.filter(Boolean) : [];
           return h('section', { className: 'nmc-page', 'aria-label': title },
             h('style', null, CONFIG_CSS + NEWMATE_SLIDER_CSS + (suppressRows ? PLUGIN_ROWS_CSS : '')),
             h('header', { className: 'nmc-hero' },
@@ -2782,7 +2812,11 @@ function readPageGlobals() {
               h('div', { className: 'nmc-hero-actions' },
                 ...(Array.isArray(actions) ? actions.filter(Boolean) : []),
                 mark ? h('div', { className: 'nmc-hero-mark', 'aria-hidden': true }, mark) : null)),
-            ...(Array.isArray(sections) ? sections.filter(Boolean) : []));
+            navigation
+              ? h('div', { className: 'nmc-shell' },
+                  navigation,
+                  h('div', { className: 'nmc-stage' }, stageHead || null, ...body))
+              : h(React.Fragment, null, stageHead || null, ...body));
         }
 
         /** One titled group. The id is the section's identity in the catalogue, not decoration. */
@@ -3001,53 +3035,37 @@ function readPageGlobals() {
               : null);
         }
 
-        /* ----------------------------------------------------------- the companion card --- */
+        /* ----------------------------------------------------------- the companion cards --- */
 
         /**
-         * The companion and the workspace monitor — the one card both mounts render.
+         * Quiet hours are half-hour slots, and the value is MINUTES from midnight.
          *
-         * Field for field this is the page the user already had; what changed is that it is
-         * declared here and mounted twice, so the plugin page and the NewMate settings view
-         * cannot drift apart. The save is one patch of the settings object, exactly as the
-         * route validates it.
+         * The user asked for half-hour granularity (静默时间段设置调整为半小时一段) and for a switch that turns
+         * the window off (静默区间开关). The host stores minutes on a 30-minute grid; a state written before
+         * 0.3.91 holds whole hours, and quietMinutes() reads that shape the same way the host migrates it, so
+         * the page shows the window that is actually in force even before the host rewrites it.
          */
-        function ConfigCompanionCard({ model }) {
+        const quietMinutes = (value, fallback) => {
+          const number = Number(value);
+          if (!Number.isFinite(number)) return fallback;
+          if (Number.isInteger(number) && number >= 0 && number <= 23) return number * 60;
+          if (Number.isInteger(number) && number >= 0 && number <= 1410 && number % 30 === 0) return number;
+          return fallback;
+        };
+        const quietOptions = Array.from({ length: 48 }, (_, slot) => {
+          const minutes = slot * 30;
+          return { value: minutes, label: String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0') };
+        });
+
+        /** Proactive companion toggles, pace selector, and temporary 8h snooze. */
+        function ConfigProactiveCard({ model }) {
           const settings = model.settings || {};
           const watch = model.watch || {};
-          const wechat = model.wechat || {};
           const busy = model.busy === true;
-          const [qrOpen, setQrOpen] = React.useState(false);
           const save = patch => model.save(patch);
-          // While the QR window is open the card keeps asking, because the code arrives from
-          // WeChat after the connect call returns. The NewMate mount needs no such poll: the
-          // page behind it already reads the same route every two seconds.
-          React.useEffect(() => {
-            if (!qrOpen) return undefined;
-            const timer = setInterval(() => { try { model.refresh?.(); } catch {} }, 1500);
-            return () => clearInterval(timer);
-          }, [qrOpen]);
-          /**
- * Quiet hours are half-hour slots, and the value is MINUTES from midnight.
- *
- * The user asked for half-hour granularity (静默时间段设置调整为半小时一段) and for a switch that turns
- * the window off (静默区间开关). The host stores minutes on a 30-minute grid; a state written before
- * 0.3.91 holds whole hours, and quietMinutes() reads that shape the same way the host migrates it, so
- * the page shows the window that is actually in force even before the host rewrites it.
- */
-const quietMinutes = (value, fallback) => {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return fallback;
-  if (Number.isInteger(number) && number >= 0 && number <= 23) return number * 60;
-  if (Number.isInteger(number) && number >= 0 && number <= 1410 && number % 30 === 0) return number;
-  return fallback;
-};
-const quietOptions = Array.from({ length: 48 }, (_, slot) => {
-  const minutes = slot * 30;
-  return { value: minutes, label: String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0') };
-});
           return h(ConfigCard, {
-            title: '陪伴与工作区监控',
-            description: '两页写的是同一份设置：开关立即生效，对比间隔从下一轮开始算，不会打断正在进行的那一轮。',
+            title: '主动陪伴',
+            description: '两页写的是同一份设置：开关与频率修改后立即生效。',
           },
             h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
@@ -3069,6 +3087,24 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
                 }),
               }),
               h(ConfigNote, null, '主动性同时决定触发阈值（当前 ' + (watch.threshold ?? 0.6) + '）和安静时间的权重；同时按低 / 中 / 高频率分别每 24 / 12 / 4 小时独立强制触发一次主动对话（不消耗阈值余量，受静默时段与免打扰管控）。'),
+              h('div', { className: 'nmc-actions' },
+                h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: Date.now() + 8 * 3600000 }) }, '暂停主动陪伴 8 小时'),
+                (settings.snoozeUntil || 0) > Date.now()
+                  ? h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: 0 }) }, '恢复主动陪伴')
+                  : null)),
+            model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
+        }
+
+        /** Quiet-hour window in half-hour Beijing-time slots. */
+        function ConfigQuietCard({ model }) {
+          const settings = model.settings || {};
+          const busy = model.busy === true;
+          const save = patch => model.save(patch);
+          return h(ConfigCard, {
+            title: '静默时段',
+            description: '在设定的北京时间区间内暂停所有主动消息与主动检查。',
+          },
+            h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
                 id: 'nmc-quiet-enabled', label: '启用静默区间',
                 checked: settings.quietEnabled !== false, disabled: busy,
@@ -3082,13 +3118,20 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
                   h('span', { className: 'nmc-unit' }, '至'),
                   h(ConfigSelect, { id: 'nmc-quiet-end', label: '静默结束时间', value: quietMinutes(settings.quietEnd, 8 * 60), options: quietOptions, disabled: busy || settings.quietEnabled === false, onChange: value => save({ quietEnd: Number(value) }) })),
               }),
-              h(ConfigNote, null, '跨零点自动换行（例如 23:30 至 08:00）；起止取同一时刻表示不设静默。' + (settings.quietEnabled === false ? ' 当前静默区间已关闭。' : '')),
-              h('div', { className: 'nmc-actions' },
-                h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: Date.now() + 8 * 3600000 }) }, '暂停主动陪伴 8 小时'),
-                (settings.snoozeUntil || 0) > Date.now()
-                  ? h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: 0 }) }, '恢复主动陪伴')
-                  : null),
-              h('hr', { className: 'nmc-rule' }),
+              h(ConfigNote, null, '跨零点自动换行（例如 23:30 至 08:00）；起止取同一时刻表示不设静默。' + (settings.quietEnabled === false ? ' 当前静默区间已关闭。' : ''))),
+            model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
+        }
+
+        /** Workspace file-change monitor toggles and interval configuration. */
+        function ConfigWatchCard({ model }) {
+          const settings = model.settings || {};
+          const busy = model.busy === true;
+          const save = patch => model.save(patch);
+          return h(ConfigCard, {
+            title: '工作区监控',
+            description: '对比间隔从下一轮开始生效，不会打断正在进行的那一轮。',
+          },
+            h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
                 id: 'nmc-watch', label: '对比工作区文件变动',
                 checked: settings.watchEnabled !== false, disabled: busy,
@@ -3101,8 +3144,28 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
                 hint: '范围 5–1440。',
                 onChange: value => save({ watchIntervalMinutes: Number(value) }),
               }),
-              h(ConfigNote, null, '扫描深度与 DSH 自建改动权重保留默认值（3 层 / 0.1 倍）：深度可在插件配置里调整，权重是固定默认值，两页都不再提供开关。'),
-              h('hr', { className: 'nmc-rule' }),
+              h(ConfigNote, null, '扫描深度与 DSH 自建改动权重保留默认值（3 层 / 0.1 倍）：深度可在插件配置里调整，权重是固定默认值，两页都不再提供开关。')),
+            model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
+        }
+
+        /** WeChat ClawBot channel pairing, QR modal, and connection status. */
+        function ConfigWechatCard({ model }) {
+          const wechat = model.wechat || {};
+          const busy = model.busy === true;
+          const [qrOpen, setQrOpen] = React.useState(false);
+          // While the QR window is open the card keeps asking, because the code arrives from
+          // WeChat after the connect call returns. The NewMate mount needs no such poll: the
+          // page behind it already reads the same route every two seconds.
+          React.useEffect(() => {
+            if (!qrOpen) return undefined;
+            const timer = setInterval(() => { try { model.refresh?.(); } catch {} }, 1500);
+            return () => clearInterval(timer);
+          }, [qrOpen]);
+          return h(ConfigCard, {
+            title: '微信 ClawBot',
+            description: '绑定手机微信后，微信消息与页面聊天共用同一会话，并清晰标注来源。',
+          },
+            h('div', { className: 'nmc-row-fields' },
               h('div', { className: 'nmc-actions' },
                 h('span', { className: 'nmc-field-label' }, '微信 ClawBot'),
                 h('span', { className: 'nmc-unit' }, wechatPhaseText(wechat)),
@@ -3134,7 +3197,7 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
         function ConfigDesktopCard({ model }) {
           return h(ConfigCard, {
             title: 'NewMate',
-            description: '显示大小在此调整并自动保存；桌宠右键可退出伴随或打开设置。',
+            description: '显示大小在此调整并自动保存；桌宠右键可弹出快捷胶囊输入框，回车发送、Shift+回车换行。',
             footer: model.error ? null : '默认 100% · 自动保存，启动时恢复上次大小',
           },
             h(NewMateSizeControl, {
@@ -3257,37 +3320,101 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
         /* ------------------------------------------------------------- the catalogue --- */
 
         /**
-         * The catalogue: which sections exist, in which order, and what each renders.
+         * Two-level settings menu catalogue shared by both mounts (`plugin` and `newmate`).
          *
-         * Both mounts walk CONFIG_SECTION_ORDER, so the plugin page and the NewMate settings
-         * view show the same sections in the same order. A section added here appears on both;
-         * a section removed here leaves both. That is the lock.
+         * Both mounts walk CONFIG_MENU / CONFIG_SECTION_ORDER and render one active section at a
+         * time inside the multi-level shell: Level-1 groups organize related domains in the rail,
+         * Level-2 items focus a single card cleanly without flat-scrolling everything on one page.
          */
-        const CONFIG_SECTION_ORDER = ['components', 'model', 'companion', 'desktop', 'update'];
+        const CONFIG_MENU = [
+          {
+            id: 'runtime',
+            title: '核心运行',
+            summary: '组件开关与模型准用',
+            items: ['components', 'model'],
+          },
+          {
+            id: 'companion',
+            title: '陪伴与互动',
+            summary: '主动陪伴、静默与监控',
+            items: ['companion-proactive', 'companion-quiet', 'companion-watch'],
+          },
+          {
+            id: 'channels',
+            title: '通道与外观',
+            summary: '微信通道与桌面助手',
+            items: ['wechat', 'desktop'],
+          },
+          {
+            id: 'system',
+            title: '系统与更新',
+            summary: '版本检查与自动更新',
+            items: ['update'],
+          },
+        ];
+
+        const CONFIG_SECTION_ORDER = CONFIG_MENU.flatMap(group => group.items);
         const CONFIG_SECTIONS = {
           components: {
-            title: '组件',
+            group: 'runtime',
+            label: '组件管理',
+            title: '组件管理',
             note: '五个组件同装同卸，开关立即生效。',
+            badge: model => {
+              const states = ['memoryLab', 'computerUse', 'agentApi', 'newMate', 'heartBeat'].map(key => model.components.on(key));
+              if (states.some(value => value === null || value === undefined)) return '';
+              return states.filter(Boolean).length + '/5';
+            },
             render: model => h(ConfigComponents, { model: model.components }),
           },
           model: {
-            title: '智能体',
+            group: 'runtime',
+            label: '准用模型',
+            title: '准用模型',
             note: '运行用哪个模型由这里决定；未准用时拒绝运行。',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigModelCard, { model: model.model })),
           },
-          companion: {
-            title: '陪伴',
-            note: '主动陪伴与工作区监控在同一张卡里；与 DSH 工作区会话无关。',
-            render: model => h('div', { className: 'nmc-grid' }, h(ConfigCompanionCard, { model: model.companion })),
+          'companion-proactive': {
+            group: 'companion',
+            label: '主动陪伴',
+            title: '主动陪伴',
+            note: '控制是否主动发起对话、频率与临时暂停；与 DSH 工作区会话无关。',
+            render: model => h('div', { className: 'nmc-grid' }, h(ConfigProactiveCard, { model: model.companion })),
+          },
+          'companion-quiet': {
+            group: 'companion',
+            label: '静默时段',
+            title: '静默时段',
+            note: '设置按半小时划分的北京时间免打扰窗口。',
+            render: model => h('div', { className: 'nmc-grid' }, h(ConfigQuietCard, { model: model.companion })),
+          },
+          'companion-watch': {
+            group: 'companion',
+            label: '工作区监控',
+            title: '工作区监控',
+            note: '定期对比工作区文件变动元数据，不读取文件内容。',
+            render: model => h('div', { className: 'nmc-grid' }, h(ConfigWatchCard, { model: model.companion })),
+          },
+          wechat: {
+            group: 'channels',
+            label: '微信 ClawBot',
+            title: '微信 ClawBot',
+            note: '通过扫码将手机微信连接到 NewMate 对话。',
+            badge: model => wechatPhaseText(model.companion?.wechat),
+            render: model => h('div', { className: 'nmc-grid' }, h(ConfigWechatCard, { model: model.companion })),
           },
           desktop: {
+            group: 'channels',
+            label: '桌面助手',
             title: '桌面助手',
-            note: '桌宠的大小，与陪伴开关分开。',
+            note: '桌宠的显示大小，与陪伴开关分开。',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigDesktopCard, { model: model.desktop })),
           },
           update: {
+            group: 'system',
+            label: '版本管理',
             title: '版本管理',
-            note: '一个 tarball、一次重启。',
+            note: '一个 tarball、一次重启，以及启动静默更新设置。',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigUpdateCard, { model: model.update })),
           },
         };
@@ -3302,30 +3429,121 @@ const quietOptions = Array.from({ length: 48 }, (_, slot) => {
         const CONFIG_MOUNTS = {
           plugin: {
             title: 'Newmark2DSH',
-            subtitle: '记忆、执行与陪伴，在一处管理。下面的陪伴与桌面设置与 NewMate 设置页是同一份内容。',
+            subtitle: '按多级分类整理组件、模型、陪伴、通道与版本更新；与 NewMate 设置页共享同一份配置目录。',
             suppressRows: true,
           },
           newmate: {
             title: 'NewMate 设置',
-            subtitle: '与 DSH 插件配置页（Newmark Core → 配置）是同一份内容：下面每个开关在两处都能改。',
+            subtitle: '与 DSH 插件配置页（Newmark Core → 配置）共享同一套多级菜单：任一处修改都会实时同步。',
             suppressRows: false,
           },
         };
 
-        /** One page, rendered from the catalogue against one set of surfaces. */
+        /** One multi-level settings surface, rendered from the shared catalogue. */
         function ConfigSurface({ mount, core, companion, actions }) {
           const spec = CONFIG_MOUNTS[mount] || CONFIG_MOUNTS.plugin;
           const model = { ...core, companion };
+          const [activeId, setActiveId] = React.useState(CONFIG_SECTION_ORDER[0]);
+          const [expandedGroups, setExpandedGroups] = React.useState(() =>
+            Object.fromEntries(CONFIG_MENU.map(group => [group.id, true])));
+          const [lastInGroup, setLastInGroup] = React.useState(() =>
+            Object.fromEntries(CONFIG_MENU.map(group => [group.id, group.items[0]])));
+
+          const currentId = CONFIG_SECTIONS[activeId] ? activeId : CONFIG_SECTION_ORDER[0];
+          const activeSection = CONFIG_SECTIONS[currentId];
+          const activeGroup = CONFIG_MENU.find(group => group.items.includes(currentId)) || CONFIG_MENU[0];
+
+          const selectItem = itemId => {
+            if (!CONFIG_SECTIONS[itemId]) return;
+            const owner = CONFIG_MENU.find(group => group.items.includes(itemId)) || CONFIG_MENU[0];
+            setActiveId(itemId);
+            setExpandedGroups(prev => (prev[owner.id] ? prev : { ...prev, [owner.id]: true }));
+            setLastInGroup(prev => (prev[owner.id] === itemId ? prev : { ...prev, [owner.id]: itemId }));
+          };
+
+          const clickGroup = group => {
+            if (activeGroup.id !== group.id) {
+              setExpandedGroups(prev => (prev[group.id] ? prev : { ...prev, [group.id]: true }));
+              const remembered = lastInGroup[group.id];
+              setActiveId(CONFIG_SECTIONS[remembered] ? remembered : group.items[0]);
+              return;
+            }
+            if (group.items.length > 1) {
+              setExpandedGroups(prev => ({ ...prev, [group.id]: prev[group.id] === false }));
+            }
+          };
+
+          const navigation = h('nav', { className: 'nmc-nav', 'aria-label': '设置菜单' },
+            ...CONFIG_MENU.map(group => {
+              const isGroupActive = activeGroup.id === group.id;
+              const isExpanded = expandedGroups[group.id] !== false;
+              return h('div', { key: group.id, className: 'nmc-nav-group' },
+                h('button', {
+                  type: 'button',
+                  className: 'nmc-nav-l1',
+                  'data-config-group': group.id,
+                  'data-active': isGroupActive ? 'true' : 'false',
+                  'aria-expanded': isExpanded,
+                  onClick: () => clickGroup(group),
+                },
+                  h('span', { className: 'nmc-nav-l1-title' }, group.title),
+                  h('span', { className: 'nmc-nav-chevron', 'aria-hidden': true }, isExpanded ? '▾' : '▸')),
+                isExpanded
+                  ? h('ul', { className: 'nmc-nav-l2-list' },
+                      ...group.items.map(id => {
+                        const item = CONFIG_SECTIONS[id];
+                        const isActive = id === currentId;
+                        const badgeText = typeof item.badge === 'function' ? item.badge(model) : '';
+                        return h('li', { key: id },
+                          h('button', {
+                            type: 'button',
+                            className: 'nmc-nav-l2',
+                            'data-config-nav': id,
+                            'aria-current': isActive ? 'page' : undefined,
+                            onClick: () => selectItem(id),
+                          },
+                            h('span', null, item.label),
+                            badgeText ? h('span', { className: 'nmc-nav-badge' }, badgeText) : null));
+                      }))
+                  : null);
+            }));
+
+          const stageHead = h('div', { className: 'nmc-stage-head' },
+            h('nav', { className: 'nmc-crumb', 'aria-label': '当前路径' },
+              h('span', null, '设置'),
+              h('span', { className: 'nmc-crumb-sep', 'aria-hidden': true }, '/'),
+              h('button', {
+                type: 'button',
+                className: 'nmc-crumb-link',
+                onClick: () => selectItem(activeGroup.items[0]),
+              }, activeGroup.title),
+              h('span', { className: 'nmc-crumb-sep', 'aria-hidden': true }, '/'),
+              h('span', { className: 'nmc-crumb-current' }, activeSection.label)),
+            activeGroup.items.length > 1
+              ? h('div', { className: 'nmc-subtabs', role: 'tablist', 'aria-label': activeGroup.title },
+                  ...activeGroup.items.map(id =>
+                    h('button', {
+                      key: id,
+                      type: 'button',
+                      role: 'tab',
+                      className: 'nmc-subtab',
+                      'data-config-subtab': id,
+                      'aria-selected': id === currentId,
+                      onClick: () => selectItem(id),
+                    }, CONFIG_SECTIONS[id].label)))
+              : null);
+
           return h(ConfigPage, {
             title: spec.title,
             subtitle: spec.subtitle,
             mark: h('span', { className: 'nmc-mark' }, 'N'),
             suppressRows: spec.suppressRows,
             actions: actions || [],
-            sections: CONFIG_SECTION_ORDER.map(id => {
-              const section = CONFIG_SECTIONS[id];
-              return h(ConfigSection, { key: id, id, title: section.title, note: section.note }, section.render(model));
-            }),
+            navigation,
+            stageHead,
+            sections: [
+              h(ConfigSection, { key: currentId, id: currentId, title: activeSection.title, note: activeSection.note }, activeSection.render(model)),
+            ],
           });
         }
         /* ------------------------------------------------------------------ the data --- */

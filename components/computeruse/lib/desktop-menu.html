@@ -1,36 +1,302 @@
 <!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-__NEWMATE_NONCE__'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+  :root {
+    --cap-bg: rgba(29, 31, 38, 0.96);
+    --cap-border: rgba(255, 255, 255, 0.14);
+    --cap-border-focus: rgba(255, 255, 255, 0.28);
+    --cap-sheen: rgba(255, 255, 255, 0.08);
+    --cap-fg: #f3f4f6;
+    --cap-placeholder: rgba(209, 213, 219, 0.56);
+    --cap-hint-bg: rgba(255, 255, 255, 0.08);
+    --cap-hint-fg: rgba(209, 213, 219, 0.72);
+    --cap-accent: #52c480;
+    --cap-ring: rgba(110, 162, 255, 0.18);
+  }
+  [data-theme="light"] {
+    --cap-bg: rgba(255, 255, 255, 0.98);
+    --cap-border: rgba(15, 23, 42, 0.13);
+    --cap-border-focus: rgba(15, 23, 42, 0.26);
+    --cap-sheen: rgba(255, 255, 255, 0.9);
+    --cap-fg: #111827;
+    --cap-placeholder: rgba(75, 85, 99, 0.58);
+    --cap-hint-bg: rgba(15, 23, 42, 0.06);
+    --cap-hint-fg: rgba(75, 85, 99, 0.78);
+    --cap-accent: #22c55e;
+    --cap-ring: rgba(59, 130, 246, 0.15);
+  }
+  html:root, html:root body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+  html:root body {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+  }
+  .capsule-shell {
+    box-sizing: border-box;
+    width: 324px;
+    min-height: 46px;
+    max-height: 136px;
+    padding: 10px 14px 10px 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-radius: 23px;
+    border: 1px solid var(--dsw-alias-border-l2, var(--cap-border));
+    background: var(--dsw-alias-bg-layer-2, var(--cap-bg));
+    color: var(--dsw-alias-label-primary, var(--cap-fg));
+    box-shadow: inset 0 1px 0 var(--cap-sheen), 0 0 0 1px transparent;
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+    transform-origin: center center;
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+                transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-radius 150ms ease,
+                border-color 150ms ease,
+                box-shadow 150ms ease;
+    will-change: opacity, transform;
+  }
+  .capsule-shell.multiline {
+    align-items: flex-start;
+    border-radius: 20px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+  }
+  .capsule-shell:focus-within {
+    border-color: var(--cap-border-focus);
+    box-shadow: inset 0 1px 0 var(--cap-sheen), inset 0 0 0 1.5px var(--cap-ring);
+  }
+  .capsule-shell.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  .capsule-shell.closing {
+    opacity: 0;
+    transform: translateY(5px) scale(0.96);
+    transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1),
+                transform 130ms cubic-bezier(0.4, 0, 1, 1),
+                border-radius 150ms ease;
+  }
+  .capsule-shell.nudge {
+    animation: cap-nudge 220ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  }
+  @keyframes cap-nudge {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-4px); }
+    60% { transform: translateX(4px); }
+  }
+  .capsule-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    background: var(--dsw-alias-state-success-primary, var(--cap-accent));
+    box-shadow: 0 0 8px var(--dsw-alias-state-success-primary, var(--cap-accent));
+    transition: transform 150ms ease;
+  }
+  .capsule-shell.multiline .capsule-dot {
+    margin-top: 8px;
+  }
+  .capsule-input {
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 24px;
+    max-height: 112px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow-y: hidden;
+    background: transparent;
+    color: var(--dsw-alias-label-primary, var(--cap-fg));
+    caret-color: var(--dsw-alias-brand-primary, var(--cap-fg));
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 24px;
+    letter-spacing: 0.01em;
+    scrollbar-width: thin;
+  }
+  .capsule-input::placeholder {
+    color: var(--dsw-alias-label-tertiary, var(--cap-placeholder));
+    opacity: 1;
+  }
+  .capsule-hint {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--cap-hint-bg);
+    color: var(--cap-hint-fg);
+    font-size: 11px;
+    line-height: 1;
+    user-select: none;
+    pointer-events: none;
+    opacity: 0.85;
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+  .capsule-shell.has-value .capsule-hint,
+  .capsule-shell.multiline .capsule-hint {
+    opacity: 0;
+    transform: scale(0.88);
+    width: 0;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+</style>
 </head><body>
+<div class="capsule-shell" data-newmate-capsule>
+  <span class="capsule-dot" aria-hidden="true"></span>
+  <textarea id="capsule-input" class="capsule-input" rows="1" spellcheck="false" autocomplete="off" aria-label="快捷向 NewMate 发送消息" placeholder="和 NewMate 说点什么…"></textarea>
+  <span class="capsule-hint" aria-hidden="true">↵</span>
+</div>
 <script nonce="__NEWMATE_NONCE__">
 (() => {
-  const snapshot=__NEWMATE_SNAPSHOT__;
-  const send=value=>window.chrome.webview.postMessage(value);
-  for(const [name,value] of Object.entries(snapshot.htmlAttributes)) document.documentElement.setAttribute(name,value);
-  for(const [name,value] of Object.entries(snapshot.bodyAttributes)) document.body.setAttribute(name,value);
-  const theme=document.createElement('style');theme.textContent=snapshot.css;document.head.append(theme);
-  // Only window placement is native-specific; presentation stays in the DSH cascade.
-  const layout=document.createElement('style');layout.textContent=`
-    html:root,html:root body { margin:0!important;padding:0!important;width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;overflow:hidden!important;background:transparent!important; }
-    html:root body { display:block!important; }
-    [data-newmate-menu] { position:relative!important;left:0!important;top:0!important;bottom:auto!important;right:auto!important;visibility:visible!important;transform:none!important;max-height:none!important;width:max-content;background:var(--dsw-alias-bg-layer-2)!important;color:var(--dsw-alias-label-primary)!important; }
-  `;document.head.append(layout);
-  const template=document.createElement('template');template.innerHTML=snapshot.html;
-  const menu=template.content.querySelector('[data-newmate-menu]');document.body.append(menu);
-  const actions=[...menu.querySelectorAll('[data-newmate-action]')];
-  window.newmateSetScale=()=>{};
-  for(const button of actions)button.addEventListener('click',()=>send({kind:'action',value:button.dataset.newmateAction}));
-  let last='';
-  const measure=()=>{
-    const rect=menu.getBoundingClientRect(),style=getComputedStyle(menu);
-    const result={kind:'ready',dpr:devicePixelRatio,width:Math.ceil(rect.width),height:Math.ceil(rect.height),radius:parseFloat(style.borderTopLeftRadius)||0};
-    const key=JSON.stringify(result);if(key!==last){last=key;send(result);}
+  const snapshot = __NEWMATE_SNAPSHOT__;
+  const send = value => {
+    try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage(value); } catch {}
   };
-  document.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){event.preventDefault();send({kind:'close'});return;}
-    if(event.key==='Tab'){event.preventDefault();const at=actions.indexOf(document.activeElement);actions[(at+(event.shiftKey?-1:1)+actions.length)%actions.length]?.focus();}
+
+  if (snapshot && snapshot.htmlAttributes) {
+    for (const [name, value] of Object.entries(snapshot.htmlAttributes)) {
+      if (typeof value === 'string') document.documentElement.setAttribute(name, value);
+    }
+  }
+  if (snapshot && snapshot.bodyAttributes) {
+    for (const [name, value] of Object.entries(snapshot.bodyAttributes)) {
+      if (typeof value === 'string') document.body.setAttribute(name, value);
+    }
+  }
+  if (snapshot && typeof snapshot.css === 'string' && snapshot.css) {
+    const theme = document.createElement('style');
+    theme.textContent = snapshot.css;
+    document.head.append(theme);
+  }
+
+  const shell = document.querySelector('[data-newmate-capsule]');
+  const input = document.getElementById('capsule-input');
+  let composing = false;
+  let last = '';
+
+  const applyTheme = dark => {
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  };
+  applyTheme(snapshot && typeof snapshot.dark === 'boolean' ? snapshot.dark : !document.documentElement.classList.contains('light'));
+
+  const measure = () => {
+    const rect = shell.getBoundingClientRect();
+    const style = getComputedStyle(shell);
+    const radius = parseFloat(style.borderTopLeftRadius) || (shell.classList.contains('multiline') ? 20 : 23);
+    const result = {
+      kind: 'ready',
+      dpr: devicePixelRatio || 1,
+      width: Math.max(240, Math.ceil(rect.width)),
+      height: Math.max(44, Math.ceil(rect.height)),
+      radius,
+    };
+    const key = JSON.stringify(result);
+    if (key !== last) {
+      last = key;
+      send(result);
+    }
+  };
+
+  const autoSize = () => {
+    input.style.height = '24px';
+    const next = Math.min(112, Math.max(24, input.scrollHeight));
+    input.style.height = next + 'px';
+    input.style.overflowY = input.scrollHeight > 112 ? 'auto' : 'hidden';
+    shell.classList.toggle('multiline', next > 28);
+    shell.classList.toggle('has-value', input.value.length > 0);
+    measure();
+  };
+
+  const nudgeEmpty = () => {
+    shell.classList.remove('nudge');
+    void shell.offsetWidth;
+    shell.classList.add('nudge');
+  };
+
+  window.newmateSetScale = () => {};
+  window.newmateSetTheme = dark => { applyTheme(Boolean(dark)); };
+  window.newmateOpen = () => {
+    shell.classList.remove('closing', 'nudge');
+    autoSize();
+    requestAnimationFrame(() => {
+      shell.classList.add('open');
+      try { input.focus(); } catch {}
+      measure();
+    });
+  };
+  window.newmateClose = () => {
+    shell.classList.remove('open');
+    shell.classList.add('closing');
+  };
+
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; autoSize(); });
+  input.addEventListener('input', autoSize);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      window.newmateClose();
+      send({ kind: 'close' });
+      return;
+    }
+    if (event.key === 'Enter') {
+      if (composing || event.isComposing || event.keyCode === 229) return;
+      if (event.shiftKey) {
+        setTimeout(autoSize, 0);
+        return;
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const normalized = String(input.value || '').replace(/\r\n/g, '\n');
+      const trimmed = normalized.trim();
+      if (!trimmed) {
+        nudgeEmpty();
+        return;
+      }
+      input.value = '';
+      autoSize();
+      window.newmateClose();
+      send({ kind: 'submit', text: trimmed });
+    }
   });
-  document.addEventListener('contextmenu',event=>event.preventDefault());
-  new ResizeObserver(measure).observe(menu);document.fonts.ready.then(measure);requestAnimationFrame(measure);
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      window.newmateClose();
+      send({ kind: 'close' });
+    }
+  });
+  document.addEventListener('contextmenu', event => event.preventDefault());
+  if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(shell);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
+  requestAnimationFrame(() => {
+    autoSize();
+    shell.classList.add('open');
+    try { input.focus(); } catch {}
+  });
 })();
 </script></body></html>

@@ -408,8 +408,9 @@ internal sealed class DesktopPet : Form {
     private readonly Stopwatch clock=Stopwatch.StartNew();
     private Bitmap body, sprite;
     private readonly PetSpring stretchX=new PetSpring(0.18), stretchY=new PetSpring(0.08), reveal=new PetSpring(0);
-    private readonly ContextMenuStrip sizeMenu=new ContextMenuStrip();
     private DshPetMenu dshMenu;
+    private NativeCapsuleInput fallbackInput;
+    private readonly List<object> submittedInputs=new List<object>();
     private double sizeMultiplier=1;
     private DateTime settingsStamp=DateTime.MinValue;
     private long lastSettingsPoll;
@@ -442,7 +443,7 @@ internal sealed class DesktopPet : Form {
     private int notificationCount;
     private DesktopBubble bubble;
     private string bubbleId="",bubbleThread="";
-    private bool bubbleDark;
+    private bool bubbleDark=true;
     private long readerUntil;
     private static long UtcMillis(){return(DateTime.UtcNow.Ticks-621355968000000000L)/10000;}
     private bool ReaderFocused(){
@@ -538,12 +539,11 @@ internal sealed class DesktopPet : Form {
         SetStyle(ControlStyles.StandardClick|ControlStyles.StandardDoubleClick,true);
         LoadScale();
         BuildBody((int)PetNative.GetDpiForSystem());
-        BuildMenu();
         PollCompanion();
         Rectangle area=Screen.FromPoint(Cursor.Position).WorkingArea;
         Location=new Point(area.Right-Width-24,area.Bottom-Height-24);
         timer=new PetFrameClock(this,delegate{Tick(this,EventArgs.Empty);});
-        Shown+=delegate { appearedAt=previousTick=clock.ElapsedMilliseconds; Render(); WriteStatus(); timer.Start(); BeginInvoke((Action)delegate{if(!String.IsNullOrEmpty(config.menuThemePath)){dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)sizeMenu.Show(point);},MenuAction);dshMenu.Warm();}}); };
+        Shown+=delegate { appearedAt=previousTick=clock.ElapsedMilliseconds; Render(); WriteStatus(); timer.Start(); BeginInvoke((Action)delegate{if(!String.IsNullOrEmpty(config.menuShellPath)&&File.Exists(config.menuShellPath)){EnsureCapsuleHost();dshMenu.Warm();}}); };
     }
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams { get { var cp=base.CreateParams; cp.ExStyle|=0x08080088; cp.ClassStyle|=0x8; return cp; } }
@@ -596,17 +596,27 @@ internal sealed class DesktopPet : Form {
         for(int i=0;i<phases.Count;i++){outlineCos[i]=Math.Cos(4*Math.PI*phases[i]);outlineSin[i]=Math.Sin(4*Math.PI*phases[i]);}
     }
 
-    private void BuildMenu() {
-        sizeMenu.ShowImageMargin=false;sizeMenu.ShowCheckMargin=false;sizeMenu.Font=new Font("Microsoft YaHei UI",9.5f);sizeMenu.Padding=new Padding(6);
-        sizeMenu.Items.Add(new ToolStripMenuItem("退出伴随",null,delegate{MenuAction("stop-companion");}));
-        sizeMenu.Items.Add(new ToolStripMenuItem("打开设置",null,delegate{MenuAction("settings");}));
-        foreach(ToolStripItem item in sizeMenu.Items)item.Padding=new Padding(12,8,12,8);
-        sizeMenu.Opening+=delegate{sizeMenu.Items[0].Enabled=companion;sizeMenu.BackColor=bubbleDark?Color.FromArgb(35,36,40):Color.FromArgb(249,250,252);sizeMenu.ForeColor=bubbleDark?Color.FromArgb(241,242,245):Color.FromArgb(35,38,43);};
-        sizeMenu.Opened+=delegate{WriteStatus();};sizeMenu.Closed+=delegate{WriteStatus();};
+    private void EnsureCapsuleHost() {
+        if(dshMenu==null) {
+            dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)PresentFallbackInput();},SubmitInput);
+            dshMenu.SetTheme(bubbleDark);
+        }
     }
-    private void MenuAction(string action){
-        if(action=="stop-companion"){if(companion)PetFiles.WriteJson(Path.Combine(config.directory,"companion-command.json"),new{id=Guid.NewGuid().ToString(),action=action,at=DateTime.UtcNow.ToString("o")});}
-        if(action=="settings"){PetFiles.WriteJson(Path.Combine(config.directory,"open-chat.json"),new{id=Guid.NewGuid().ToString(),page="settings",at=DateTime.UtcNow.ToString("o")});WakeDsh();}
+    private void PresentFallbackInput() {
+        if(exitStarted>=0)return;
+        if(fallbackInput==null) fallbackInput=new NativeCapsuleInput(SubmitInput,WriteStatus);
+        fallbackInput.ApplyTheme(bubbleDark);
+        fallbackInput.Present(Bounds);
+    }
+    private void SubmitInput(string text) {
+        string clean=text==null ? "" : text.Replace("\r\n","\n").Trim();
+        if(clean.Length==0)return;
+        if(clean.Length>16000)clean=clean.Substring(0,16000);
+        submittedInputs.Add(new{id=Guid.NewGuid().ToString(),text=clean,at=DateTime.UtcNow.ToString("o")});
+        while(submittedInputs.Count>32)submittedInputs.RemoveAt(0);
+        PetFiles.WriteJson(Path.Combine(config.directory,"pet-inputs.json"),submittedInputs);
+        stretchX.Value=1.09; stretchY.Value=0.91; stretchX.Target=stretchY.Target=1;
+        Render(); WriteStatus();
     }
     private void LoadScale() {
         // Read before the first bitmap/window is built: no default-size flash.
@@ -675,11 +685,18 @@ internal sealed class DesktopPet : Form {
         base.OnMouseUp(e);
         if (exitStarted>=0) return;
         if (e.Button==MouseButtons.Right) {
-            if(!String.IsNullOrEmpty(config.menuThemePath) && File.Exists(config.menuThemePath)) {
-                if(dshMenu==null) dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)sizeMenu.Show(point);},MenuAction);
-                if(dshMenu.Ready)dshMenu.Present(PointToScreen(e.Location),sizeMultiplier,Bounds);
-                else { dshMenu.Warm();sizeMenu.Show(PointToScreen(e.Location)); }
-            } else sizeMenu.Show(PointToScreen(e.Location));
+            if(dshMenu!=null && (dshMenu.Open || unchecked(Environment.TickCount-dshMenu.LastDismissTick)<220)) {
+                if(dshMenu.Open)dshMenu.Dismiss();
+                return;
+            }
+            if(fallbackInput!=null && (fallbackInput.Open || unchecked(Environment.TickCount-fallbackInput.LastDismissTick)<220)) {
+                if(fallbackInput.Open)fallbackInput.Dismiss();
+                return;
+            }
+            if(!String.IsNullOrEmpty(config.menuShellPath) && File.Exists(config.menuShellPath)) {
+                EnsureCapsuleHost();
+                dshMenu.Present(PointToScreen(e.Location),sizeMultiplier,Bounds);
+            } else PresentFallbackInput();
             return;
         }
         if (!pressed || e.Button!=MouseButtons.Left) return;
@@ -742,7 +759,7 @@ internal sealed class DesktopPet : Form {
                 bool previousCu=cu;companion=data.ContainsKey("companion")&&(bool)data["companion"];cu=!data.ContainsKey("cu")||(bool)data["cu"];
                 if(previousCu!=cu)Render();
                 if(data.ContainsKey("dshExe"))config.dshExe=Convert.ToString(data["dshExe"]);
-                bubbleDark=data.ContainsKey("bubbleDark")&&(bool)data["bubbleDark"];if(bubble!=null)bubble.SetTheme(bubbleDark);
+                bubbleDark=data.ContainsKey("bubbleDark")&&(bool)data["bubbleDark"];if(bubble!=null)bubble.SetTheme(bubbleDark);if(dshMenu!=null)dshMenu.SetTheme(bubbleDark);if(fallbackInput!=null)fallbackInput.ApplyTheme(bubbleDark);
                 readerUntil=data.ContainsKey("readerUntil")?Convert.ToInt64(data["readerUntil"]):0;
                 if(!cu&&viewer!=null&&viewerOpening)Collapse();
                 if(data.ContainsKey("expression") && data["expression"] is Dictionary<string,object>){
@@ -822,8 +839,9 @@ internal sealed class DesktopPet : Form {
     }
     private void BeginExit() {
         if (exitStarted>=0) return;
-        exitStarted=clock.ElapsedMilliseconds; sizeMenu.Close(); pressed=false; Capture=false;
-        if(dshMenu!=null)dshMenu.Dismiss();
+        exitStarted=clock.ElapsedMilliseconds; pressed=false; Capture=false;
+        if(dshMenu!=null)dshMenu.DismissImmediate();
+        if(fallbackInput!=null)fallbackInput.Dismiss();
         stretchX.Target=1.08; stretchY.Target=0.88;
         Collapse(); StopCapture(); WriteStatus();
     }
@@ -916,6 +934,7 @@ internal sealed class DesktopPet : Form {
             PetNative.Raise(Handle); lastRaise=clock.ElapsedMilliseconds;
             if(bubble!=null&&bubble.Visible)PetNative.Raise(bubble.Handle);
             if(dshMenu!=null && dshMenu.Open)PetNative.Raise(dshMenu.Handle);
+            if(fallbackInput!=null && fallbackInput.Open)PetNative.Raise(fallbackInput.Handle);
             if (!pressed) KeepVisible();
             // Nothing presents a layered window while the pet is at rest, so a single bad
             // surface would stay on screen for as long as the pet stays idle
@@ -1244,8 +1263,10 @@ internal sealed class DesktopPet : Form {
             paint_bounds=new { x=(Width-body.Width*stretchX.Value)/2, y=Height-padding-body.Height*stretchY.Value, width=body.Width*stretchX.Value, height=body.Height*stretchY.Value },
             settings_error=settingsError,
             pet_transition=exitStarted>=0 ? "exiting" : (clock.ElapsedMilliseconds-appearedAt<800 ? "entering" : (pressed ? "pressed" : (stretchX.Moving || stretchY.Moving ? "settling" : "idle"))),
-            menu_hwnd=dshMenu!=null && dshMenu.Open ? dshMenu.Handle.ToInt64() : (sizeMenu.Visible ? sizeMenu.Handle.ToInt64() : 0),
-            menu_renderer=dshMenu!=null && dshMenu.Open ? "dsh-css-webview2" : "native-fallback",
+            menu_hwnd=dshMenu!=null && dshMenu.Open ? dshMenu.Handle.ToInt64() : (fallbackInput!=null && fallbackInput.Open ? fallbackInput.Handle.ToInt64() : 0),
+            menu_renderer=dshMenu!=null && dshMenu.Open ? "dsh-capsule-webview2" : (fallbackInput!=null && fallbackInput.Open ? "native-capsule-fallback" : "idle"),
+            input_open=(dshMenu!=null && dshMenu.Open) || (fallbackInput!=null && fallbackInput.Open),
+            input_count=submittedInputs.Count,
             menu_theme_hash=dshMenu==null ? "" : dshMenu.ThemeHash, menu_error=dshMenu==null ? "" : dshMenu.Error,
             capture_pid=capture==null ? 0 : capture.Id, frames=frameCount, error=captureError,
             last_frame_utc=lastFrame==DateTime.MinValue ? null : lastFrame.ToString("o"), read_only=true,
@@ -1262,8 +1283,8 @@ internal sealed class DesktopPet : Form {
             if(cachedViewer!=null){cachedViewer.Dispose();cachedViewer=null;}
             if (body!=null) { body.Dispose(); body=null; }
             if (sprite!=null) { sprite.Dispose(); sprite=null; }
-            sizeMenu.Dispose();
             if(dshMenu!=null) { dshMenu.Dispose();dshMenu=null; }
+            if(fallbackInput!=null) { fallbackInput.Dispose();fallbackInput=null; }
         }
         base.Dispose(disposing);
     }

@@ -38,6 +38,7 @@ export function apply(ctx, config) {
   const privateTools = Object.create(null);
   const communicationFamily = createCommunicationFamily({ root: resolveRoot(config), tools: ctx.tools, getChannel: () => wechat, logger: ctx.logger });
   let disposed=false,lastPetCommand='';
+  const processedPetInputs=new Set();
   let companionChange=Promise.resolve();
   const companion=enabled=>companionChange=companionChange.catch(()=>{}).then(async()=>{
     if(!enabled)return stopDesktopPet('companion_disabled','companion');
@@ -132,6 +133,33 @@ export function apply(ctx, config) {
   ctx.effect(() => { const timer = setTimeout(() => { try { wechat.resume(); } catch (e) { ctx.logger?.warn?.('newmate/wechat-resume: ' + e.message); } }, 4000); timer.unref?.(); return () => clearTimeout(timer); }, 'newmate-wechat-resume');
   ctx.effect(() => { let cancelled = false; const timer = setTimeout(() => { if (!cancelled && !disposed) mate.startupChecks.collect().catch(e => ctx.logger?.warn?.('newmate/startup-checks-boot: ' + e.message)); }, 1500); timer.unref?.(); return () => { cancelled = true; clearTimeout(timer); }; }, 'newmate-startup-checks-boot');
   ctx.effect(() => { const timer = setInterval(async()=>{try{const command=companionPetEvents().command;if(command?.id&&command.id!==lastPetCommand&&command.action==='stop-companion'){lastPetCommand=command.id;await mate.configure({companion:false});}await mate.tick();}catch(e){ctx.logger?.warn?.(e.message);}},1500); timer.unref?.(); return () => clearInterval(timer); }, 'newmate-worker');
+  ctx.effect(() => {
+    let busy=false;
+    const poll = async () => {
+      if (disposed || busy) return;
+      busy = true;
+      try {
+        const inputs = companionPetEvents().inputs;
+        let submitted = false;
+        if (Array.isArray(inputs)) {
+          for (const item of inputs) {
+            const id = item && typeof item.id === 'string' ? item.id : '';
+            const text = item && typeof item.text === 'string' ? item.text : '';
+            if (!id || processedPetInputs.has(id) || !text.trim()) continue;
+            processedPetInputs.add(id);
+            while (processedPetInputs.size > 200) processedPetInputs.delete(processedPetInputs.values().next().value);
+            mate.chat(text, undefined, undefined, undefined, { source: 'chat_input', sourceMeta: { via: 'desktop_pet', petInputId: id } });
+            submitted = true;
+          }
+        }
+        if (submitted) await mate.tick();
+      } catch (e) { ctx.logger?.warn?.('newmate/pet-input: ' + e.message); }
+      finally { busy = false; }
+    };
+    const timer = setInterval(poll, 250);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }, 'newmate-pet-input');
   /**
    * Sparse measurement of the DSH workspaces themselves.
    *

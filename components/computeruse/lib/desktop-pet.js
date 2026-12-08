@@ -48,7 +48,8 @@ export function updateDesktopPetFocus(until) {readerUntil=Number.isFinite(until)
 export function companionPetEvents() {
   if(record)try {const value=JSON.parse(fs.readFileSync(path.join(record.directory,'open-chat.json'),'utf8'));if(value.id)openChat=value;}catch{}
   let command=null;if(record)try{command=JSON.parse(fs.readFileSync(path.join(record.directory,'companion-command.json'),'utf8'));}catch{}
-  return{openChat,command,notifications:[],...desktopPetState(),users:[...users.keys()]};
+  let inputs=[];if(record)try{const parsed=JSON.parse(fs.readFileSync(path.join(record.directory,'pet-inputs.json'),'utf8'));if(Array.isArray(parsed))inputs=parsed;}catch{}
+  return{openChat,command,inputs,notifications:[],...desktopPetState(),users:[...users.keys()]};
 }
 // Kept for old clients; NewMate has no OS notification outbox.
 export function claimDesktopPetNotice(){return{ok:true,notice:null};}
@@ -121,7 +122,7 @@ export function desktopPetContract() {
     outline: { source: 'image-alpha-silhouette', colors: ['#000000', '#ffffff', '#000000', '#ffffff'], cycle_ms: 3000, hidden_while_any_viewer_expanded: true },
     viewer: { read_only: true, input_forwarding: false, full_screen: 'monitor-containing-pet', close: ['pet-click', 'Escape'], capture: 'isolated-process/EnumDesktopWindows/PrintWindow', stale_frame_timeout_ms: 3000 },
     implicit_stop_paths: ['owner-process-exit'],
-    companion: { shared_with_cu:true, outline:false, open_chat:'double-click', notifications:'desktop-bubble-only', tray:false },
+    companion: { shared_with_cu:true, outline:false, open_chat:'double-click', right_click:'capsule-input', quick_input:{ trigger:'right-click', buttons:0, submit:'Enter', newline:'Shift+Enter', dismiss:['click-outside','Escape','submit'] }, notifications:'desktop-bubble-only', tray:false },
   };
 }
 
@@ -208,7 +209,7 @@ export async function startDesktopPet({ ownerPid = process.pid, desktop, userRoo
           if (code) { try { lastError = fs.readFileSync(path.join(directory, 'error.json'), 'utf8'); } catch { lastError = `Pet exited ${code}`; } }
         }
         // These are only files created for this exact session, never user files.
-        for (const name of ['config.json', 'status.json', 'status.json.tmp', 'mode.json', 'notifications.json', 'notification-ack.json', 'notification-ack.json.tmp', 'open-chat.json', 'open-chat.json.tmp','companion-command.json','companion-command.json.tmp', 'menu.html', 'viewer.html', 'frame.png', 'frame.png.tmp', 'capture.json', 'capture.json.tmp', 'capture-error.json', 'capture-error.json.tmp', 'error.json', 'error.json.tmp', 'stop']) {
+        for (const name of ['config.json', 'status.json', 'status.json.tmp', 'mode.json', 'notifications.json', 'notification-ack.json', 'notification-ack.json.tmp', 'open-chat.json', 'open-chat.json.tmp','companion-command.json','companion-command.json.tmp', 'pet-inputs.json', 'pet-inputs.json.tmp', 'menu.html', 'viewer.html', 'frame.png', 'frame.png.tmp', 'capture.json', 'capture.json.tmp', 'capture-error.json', 'capture-error.json.tmp', 'error.json', 'error.json.tmp', 'stop']) {
           try { fs.unlinkSync(path.join(directory, name)); } catch { }
         }
         try { fs.rmdirSync(directory); } catch { }
