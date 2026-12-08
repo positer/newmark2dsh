@@ -2317,7 +2317,7 @@ function readPageGlobals() {
               const timer = setInterval(() => setHintIndex(index => (index + 1) % hints.length), 6000);
               return () => clearInterval(timer);
             }, [hintKey, state.settings.companion]);
-            const feed=React.useRef(null),follow=React.useRef(true),anchorScroll=React.useRef(null),drafts=React.useRef(window.__NEWMARK_NEWMATE_DRAFTS__||= {}),revision=React.useRef(0);
+            const feed=React.useRef(null),feedContent=React.useRef(null),follow=React.useRef(true),anchorScroll=React.useRef(null),drafts=React.useRef(window.__NEWMARK_NEWMATE_DRAFTS__||= {}),revision=React.useRef(0);
             const readerClient=React.useRef(`newmate-page-${Math.random().toString(36).slice(2)}`),readerSequence=React.useRef(0);
             const threadId=state.activeThreadId||'default';
             const tasks=(state.tasks||[]).filter(t=>!t.threadId||t.threadId===threadId);
@@ -2341,7 +2341,25 @@ function readPageGlobals() {
             ].sort((a,b)=>(a.at||0)-(b.at||0)||((kindOrder[a._kind]??0)-(kindOrder[b._kind]??0)));
             const hiddenCount=Math.max(0,chronologicalItems.length-visibleCount);
             const visibleItems=hiddenCount>0?chronologicalItems.slice(-visibleCount):chronologicalItems;
-            React.useEffect(()=>{window.__NEWMARK_NEWMATE_OPEN_SETTINGS__=false;const open=e=>{setSettingsView(e.detail?.settings===true);setTodoOpen(false);window.__NEWMARK_NEWMATE_OPEN_SETTINGS__=false;requestAnimationFrame(()=>document.querySelector('.nm-composer textarea')?.focus());};window.addEventListener('newmark-newmate-open-chat',open);return()=>window.removeEventListener('newmark-newmate-open-chat',open);},[]);
+            React.useEffect(()=>{
+              window.__NEWMARK_NEWMATE_OPEN_SETTINGS__=false;
+              let focusFrame;
+              const open=e=>{
+                const showSettings=e.detail?.settings===true;
+                setSettingsView(showSettings);
+                setTodoOpen(false);
+                window.__NEWMARK_NEWMATE_OPEN_SETTINGS__=false;
+                if(focusFrame!==undefined)cancelAnimationFrame(focusFrame);
+                if(showSettings)return;
+                scrollToBottom();
+                focusFrame=requestAnimationFrame(()=>document.querySelector('.nm-composer textarea')?.focus({preventScroll:true}));
+              };
+              window.addEventListener('newmark-newmate-open-chat',open);
+              return()=>{
+                window.removeEventListener('newmark-newmate-open-chat',open);
+                if(focusFrame!==undefined)cancelAnimationFrame(focusFrame);
+              };
+            },[]);
             const pending=tasks.some(t=>['pending','running'].includes(t.status));
             const hasDraft=Boolean(text.trim());
             React.useEffect(()=>{if(!threadId)return;const timer=setTimeout(()=>{fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:'attention',id:threadId,editing:hasDraft,client:readerClient.current,sequence:++readerSequence.current})}).catch(()=>{});},250);return()=>clearTimeout(timer);},[threadId,hasDraft]);
@@ -2421,11 +2439,35 @@ function readPageGlobals() {
               const read = async () => { try { const response = await fetch('/newmark-newmate/loop', { cache: 'no-store' }); const value = await response.json(); if (!disposed && response.ok && value.ok) setState(current => ({ ...current, agentLoop: value.agentLoop, question: value.question !== undefined ? value.question : current.question })); } catch {} };
               read(); const timer = setInterval(read, 200); return () => { disposed = true; clearInterval(timer); };
             }, [state.agentLoop?.running]);
-            function scrollToBottom(){follow.current=true;setAwayFromBottom(false);if(!feed.current)return;if(typeof feed.current.scrollTo==='function'){feed.current.scrollTo({top:feed.current.scrollHeight,behavior:'smooth'});}else{feed.current.scrollTop=feed.current.scrollHeight;}}
+            function alignToBottom(){const node=feed.current;if(node?.clientHeight)node.scrollTop=node.scrollHeight;}
+            function scrollToBottom(){follow.current=true;anchorScroll.current=null;setAwayFromBottom(false);alignToBottom();}
             function loadOlderHistory(){if(!hiddenCount||!feed.current)return;anchorScroll.current={scrollHeight:feed.current.scrollHeight,scrollTop:feed.current.scrollTop};setVisibleCount(c=>c+60);}
-            (React.useLayoutEffect||React.useEffect)(()=>{if(anchorScroll.current&&feed.current){feed.current.scrollTop=anchorScroll.current.scrollTop+(feed.current.scrollHeight-anchorScroll.current.scrollHeight);anchorScroll.current=null;}},[visibleItems.length]);
-            React.useEffect(()=>{setText(drafts.current[threadId]||'');follow.current=true;setAwayFromBottom(false);},[threadId]);
-            React.useEffect(()=>{if(feed.current&&follow.current)feed.current.scrollTop=feed.current.scrollHeight;},[threadId,chronologicalItems.length,pending]);
+            function onFeedScroll(e){
+              const node=e.currentTarget;
+              if(!node.clientHeight||anchorScroll.current)return;
+              const distance=node.scrollHeight-node.scrollTop-node.clientHeight;
+              follow.current=distance<70;
+              setAwayFromBottom(distance>160);
+              if(!follow.current&&node.scrollTop<120&&hiddenCount>0)loadOlderHistory();
+            }
+            const useFeedLayoutEffect=React.useLayoutEffect||React.useEffect;
+            useFeedLayoutEffect(()=>{if(!settingsView)scrollToBottom();},[threadId,settingsView]);
+            useFeedLayoutEffect(()=>{
+              const node=feed.current,anchor=anchorScroll.current;
+              if(!node)return;
+              if(anchor){
+                node.scrollTop=anchor.scrollTop+(node.scrollHeight-anchor.scrollHeight);
+                anchorScroll.current=null;
+              }else if(follow.current)alignToBottom();
+            },[visibleItems.length,visibleItems.at(-1)?.id,pending]);
+            useFeedLayoutEffect(()=>{
+              if(!feed.current||!feedContent.current||typeof ResizeObserver!=='function')return;
+              const observer=new ResizeObserver(()=>{if(follow.current&&!anchorScroll.current)alignToBottom();});
+              observer.observe(feed.current);
+              observer.observe(feedContent.current);
+              return()=>observer.disconnect();
+            },[settingsView]);
+            React.useEffect(()=>{setText(drafts.current[threadId]||'');},[threadId]);
             React.useEffect(()=>{
               const publish=focused=>fetch('/newmark-newmate',{method:'POST',keepalive:true,headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:focused?'read':'presence',id:threadId,focused,client:readerClient.current,sequence:++readerSequence.current})}).catch(()=>{});
               const mark=()=>publish(Boolean(!settingsView&&threadId&&document.visibilityState!=='hidden'&&document.hasFocus?.()));
@@ -2486,12 +2528,13 @@ function readPageGlobals() {
             }
             return h('section',{className:'nm-page','aria-label':'NewMate 聊天'},h('style',null,NEWMATE_CHAT_CSS),
               h('main',{className:'nm-main'},h('header',{className:'nm-header'},h('div',{className:'nm-brand'},h('span',{className:'nm-brand-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:''})),h('div',{className:'nm-heading'},h('h2',null,'NewMate'),h('span',{className:'nm-subtitle'},state.settings.companion?hints[hintIndex % hints.length]:'由 MemoryLab 记忆陪伴你'))),h('div',{className:'nm-header-actions'},h('button',{'aria-label':'打开 toDoList 待办',onClick:()=>{setPreview(null);setTodoOpen(v=>!v);}},'待办'),h('button',{className:'nm-refresh-btn','aria-label':'刷新上下文并全量扫掠记忆',disabled:busy||state.contextRefresh?.running,onClick:()=>act({action:'refresh-context'})},state.contextRefresh?.running?'刷新中…':'刷新'),toggle,h('button',{'aria-label':'Newmark 插件设置',onClick:()=>setSettingsView(true)},'设置'))),
-                h('div',{className:'nm-feed',ref:feed,role:'log','aria-live':'polite',onScroll:e=>{const node=e.currentTarget;const dist=node.scrollHeight-node.scrollTop-node.clientHeight;follow.current=dist<70;setAwayFromBottom(dist>160);if(node.scrollTop<120&&hiddenCount>0&&!anchorScroll.current)loadOlderHistory();}},
+                h('div',{className:'nm-feed',ref:feed,role:'log','aria-live':'polite',onScroll:onFeedScroll},
+                  h('div',{ref:feedContent,style:{display:'flow-root'}},
                   hiddenCount>0&&h('div',{className:'nm-load-older'},h('button',{type:'button',onClick:loadOlderHistory},'查看更早记录（还有 '+hiddenCount+' 条）')),
                   !visibleItems.length?h('div',{className:'nm-welcome'},h('div',{className:'nm-welcome-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:40,height:40,objectFit:'contain',transform:'scale(1.65)'}})),h('h3',null,'今天想聊些什么？'),h('p',null,'聊聊最近的想法，梳理接下来的计划。\n我会带着你的记忆，慢慢了解你。'),h('div',{className:'nm-prompts'},...['一起梳理今天的计划','聊聊我最近的想法'].map(prompt=>h('button',{key:prompt,onClick:()=>{setText(prompt);drafts.current[threadId]=prompt;}},prompt)))):
-                  visibleItems.map((entry,i)=>entry._kind==='epoch'?h('div',{key:entry.id+':'+i,className:'nm-epoch-divider',role:'separator'},h('span',null,'上下文已刷新 · 全量记忆已更新 · '+formatMessageTime(entry.at))):entry._kind==='task-notice'?(entry.expired?h('div',{key:entry.id+':'+i,className:'nm-task-notice expired',role:'note'},h('span',null,'此轮回复未完成 · '+formatMessageTime(entry.at))):(()=>{const rawErr=String(entry.task?.error||'').trim();const shortErr=rawErr.length>140?rawErr.slice(0,140)+'…':rawErr;return h('div',{key:entry.id+':'+i,className:'nm-task-notice current',role:'note'},h('span',null,(shortErr?'此轮回复未完成：'+shortErr:'此轮回复未完成')+' · '+formatMessageTime(entry.at)));})()):(()=>{const m=entry.message;return h('article',{key:m.id+':'+i,className:`nm-message ${m.role==='user'?'user':'assistant'}${m.interim?' interim':''}`},h('div',{className:'nm-message-label'},m.role!=='user'&&h('span',{className:'nm-avatar','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:24,height:24,objectFit:'contain',transform:'scale(1.65)'}})),m.role==='user'?null:'NewMate',m.proactive&&h('span',{className:'nm-proactive'},'主动消息'),m.interim&&h('span',{className:'nm-proactive'},'进行中'),h('time',{dateTime:new Date(m.at).toISOString()},formatMessageTime(m.at))),h('div',{className:'nm-message-body'},m.role==='assistant'?h(NewMateReply,{message:m}):h(React.Fragment,null,(Array.isArray(m.attachments)?m.attachments:[]).map(a=>h('span',{key:a.id,className:'nm-attach'},'📎 '+a.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((a.bytes||0)/1024))+' KB'))),m.text)));})()),
+                  visibleItems.map(entry=>entry._kind==='epoch'?h('div',{key:entry.id,className:'nm-epoch-divider',role:'separator'},h('span',null,'上下文已刷新 · 全量记忆已更新 · '+formatMessageTime(entry.at))):entry._kind==='task-notice'?(entry.expired?h('div',{key:entry.id,className:'nm-task-notice expired',role:'note'},h('span',null,'此轮回复未完成 · '+formatMessageTime(entry.at))):(()=>{const rawErr=String(entry.task?.error||'').trim();const shortErr=rawErr.length>140?rawErr.slice(0,140)+'…':rawErr;return h('div',{key:entry.id,className:'nm-task-notice current',role:'note'},h('span',null,(shortErr?'此轮回复未完成：'+shortErr:'此轮回复未完成')+' · '+formatMessageTime(entry.at)));})()):(()=>{const m=entry.message;return h('article',{key:m.id,className:`nm-message ${m.role==='user'?'user':'assistant'}${m.interim?' interim':''}`},h('div',{className:'nm-message-label'},m.role!=='user'&&h('span',{className:'nm-avatar','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:24,height:24,objectFit:'contain',transform:'scale(1.65)'}})),m.role==='user'?null:'NewMate',m.proactive&&h('span',{className:'nm-proactive'},'主动消息'),m.interim&&h('span',{className:'nm-proactive'},'进行中'),h('time',{dateTime:new Date(m.at).toISOString()},formatMessageTime(m.at))),h('div',{className:'nm-message-body'},m.role==='assistant'?h(NewMateReply,{message:m}):h(React.Fragment,null,(Array.isArray(m.attachments)?m.attachments:[]).map(a=>h('span',{key:a.id,className:'nm-attach'},'📎 '+a.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((a.bytes||0)/1024))+' KB'))),m.text)));})()),
                   state.contextRefresh?.running&&h('p',{className:'nm-refresh-banner',role:'status'},'正在全量扫掠记忆并重新注入上下文…'),
-                  pending&&h(LiveStatus,{loop:state.agentLoop,question:state.question}),renderLiveThought(state.agentLoop),renderQuestion(state.question)),
+                  pending&&h(LiveStatus,{loop:state.agentLoop,question:state.question}),renderLiveThought(state.agentLoop),renderQuestion(state.question))),
                 h('div',{className:'nm-composer-wrap'},awayFromBottom&&visibleItems.length>0&&h('button',{type:'button',className:'nm-scroll-bottom','aria-label':'回到底部',title:'回到底部',onClick:scrollToBottom},h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:'M8 3v10'}),h('path',{d:'M3.5 8.5L8 13l4.5-4.5'})),h('span',null,'回到底部')),error&&h('p',{role:'alert',className:'nm-error'},error),h('form',{className:'nm-composer',onSubmit:send},h('input',{type:'file',multiple:true,ref:fileInput,style:{display:'none'},'aria-hidden':true,onChange:e=>{const picked=[...(e.target.files||[])];e.target.value='';attach(picked);}}),files.length?h('div',{className:'nm-attachments','aria-label':'本条消息的附件'},...files.map(f=>h('span',{key:f.id,className:'nm-attach'},'📎 '+f.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((f.bytes||0)/1024))+' KB'),h('button',{type:'button','aria-label':'移除附件 '+f.name,onClick:()=>setFiles(current=>current.filter(x=>x.id!==f.id))},'×')))):null,h('textarea',{value:text,rows:2,maxLength:16000,'aria-label':'给 NewMate 的消息',placeholder:threadId?(state.interaction?.running?'补充要求，直接引导当前回复…':'和 NewMate 聊聊…'):'新建一段对话，开始聊聊…',disabled:!threadId,onChange:e=>{setText(e.target.value);drafts.current[threadId]=e.target.value;},onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing){e.preventDefault();send();}}}),h('div',{className:'nm-composer-row'},h('button',{type:'button',className:'nm-attach-btn','aria-label':'上传文件给 NewMate',disabled:sending||uploading||!threadId,onClick:()=>fileInput.current?.click()},uploading?'上传中…':'📎 上传文件'),h('span',{className:'nm-composer-hint'},state.interaction?.running?'Enter 加入引导 · Shift + Enter 换行':'Enter 发送 · Shift + Enter 换行'),h('button',{type:'submit',className:'nm-send',disabled:sending||!threadId||(!text.trim()&&!files.length)},sending?'发送中…':state.interaction?.running?'引导':'发送'))))),
                 renderTodos(),renderPreview());
           }
