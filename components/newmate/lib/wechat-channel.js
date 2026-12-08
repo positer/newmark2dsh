@@ -20,6 +20,7 @@ import { qrDataUrl } from './wechat-qr.js';
 import { bubbleText, toPlain } from './reply-format.js';
 import { inspectWechatFile } from './wechat-file.js';
 import { saveUpload, UPLOAD_MAX_BYTES } from './upload-store.js';
+import { SOURCE_WECHAT_CLAWBOT } from './message-source.js';
 
 const LOGIN_POLL_MS = 1200;
 const LOGIN_TTL_MS = 8 * 60 * 1000;
@@ -320,8 +321,8 @@ export function createWechatChannel({ root, mate, log = () => {}, baseUrl = ILIN
       state.lastInboundFile = { at: Date.now(), id: item.id, name: attachment.name, bytes: attachment.bytes, kind: attachment.kind, decrypted: got.decrypted === true, declaredBytes: Number(item.media.declaredBytes || 0) };
     }
     try {
-      // Exactly the call the page's POST reaches, plus the attachment list the page also uses.
-      return { answer: mate.chat(item.text, undefined, undefined, attachment ? [attachment] : undefined), attachment };
+      // Exactly the call the page's POST reaches, plus the attachment list and explicit source.
+      return { answer: mate.chat(item.text, undefined, undefined, attachment ? [attachment] : undefined, { source: SOURCE_WECHAT_CLAWBOT }), attachment };
     } catch (error) {
       return { answer: { ok: false, error: error.message }, attachment };
     }
@@ -351,7 +352,7 @@ export function createWechatChannel({ root, mate, log = () => {}, baseUrl = ILIN
         // match, a store that refused it), so the USER is owed an answer rather than silence.
         state.stats.mediaFailed = Number(state.stats.mediaFailed || 0) + 1;
         log('wechat: could not fetch media for ' + item.id + ' (' + (attempt.failure.code || 'failed') + '), delivering a notice instead');
-        try { attempt = { answer: mate.chat(mediaFailureNotice(item, attempt.failure), undefined, undefined), failure: attempt.failure }; notice = true; }
+        try { attempt = { answer: mate.chat(mediaFailureNotice(item, attempt.failure), undefined, undefined, undefined, { source: SOURCE_WECHAT_CLAWBOT }), failure: attempt.failure }; notice = true; }
         catch (error) { attempt = { answer: { ok: false, error: error.message }, failure: attempt.failure }; }
       }
       const answer = attempt.answer;

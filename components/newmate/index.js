@@ -338,7 +338,7 @@ export function apply(ctx, config) {
       if (req.method === 'GET') {
         const s = mate.snapshot ? mate.snapshot() : mate.state();
         const { watch: _w, ...rest } = s;
-        body = { ok: true, ...rest, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints() };
+        body = { ok: true, ...rest, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
       }
       else if (req.method === 'POST') {
         if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('请求来源无效');

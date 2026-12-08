@@ -1,4 +1,5 @@
 import { CORE_MEMORY_TOOL_NAME } from './core-memory.js';
+import { resolveMessageSource } from './message-source.js';
 
 /**
  * FULL THREE-TIER MEMORY SWEEP & CONTEXT EPOCH MANAGEMENT.
@@ -178,7 +179,8 @@ export function formatSweepTranscript(messages = [], { maxMessages = MEMORY_SWEE
     if (!m) continue;
     const body = typeof m.text === 'string' ? m.text.trim() : '';
     if (!body) continue;
-    const who = m.role === 'user' ? '用户' : m.role === 'tool' ? '工具' : 'NewMate';
+    const src = m.role === 'user' ? resolveMessageSource(m) : null;
+    const who = m.role === 'user' ? (src && src.displayInPage !== false ? '用户·' + src.label : '用户') : m.role === 'tool' ? '工具' : 'NewMate';
     const clipped = body.length > 2000 ? body.slice(0, 1600) + '…' + body.slice(-380) : body;
     const line = `[${who}] ${clipped}`;
     entries.push({ line, length: line.length + 1, score: signalScore(body) });
