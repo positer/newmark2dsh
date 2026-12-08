@@ -53,12 +53,30 @@ export function bmpToPng(data) {
   }
   const chunk = (type, payload) => { const body = Buffer.concat([Buffer.from(type), payload]); const out = Buffer.alloc(body.length + 8); out.writeUInt32BE(payload.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), out.length - 4); return out; };
   const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 2;
-  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(pixels, { level: 1 })), chunk('IEND', Buffer.alloc(0))]);
 }
-export async function visualToolContent(name, result, view, selection, signal) {
+export async function visualToolContent(name, result, view, selection, signal, options = {}) {
+  const rendered = Array.isArray(options?.renderedContent) ? options.renderedContent : [];
+  const deferred = Array.isArray(options?.additionalContexts)
+    ? options.additionalContexts.flatMap((m) => (Array.isArray(m?.content) ? m.content : []))
+    : [];
+  const hasNativeBlocks = name === 'cua' || name === 'cua_run_code'
+    || rendered.some((b) => b?.type === 'image')
+    || deferred.some((b) => b?.type === 'image');
+  if (hasNativeBlocks) {
+    const blocks = [...rendered, ...deferred].filter((b) => b && typeof b === 'object' && (b.type === 'text' || b.type === 'image'));
+    if (blocks.length > 0) return blocks;
+  }
   const text = { type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) };
   if (!['computer_use', 'screen_capture'].includes(name) || !result?.image_path || result.must_reacquire_full_observation === true) return [text];
-  await requireVision(view, selection);
+  try {
+    await requireVision(view, selection);
+  } catch (error) {
+    if (error?.code === 'visual_model_unavailable' || error?.code === 'visual_store_unavailable') {
+      return [text, { type: 'text', text: '[visual] 当前授权模型未声明图像输入能力，已仅返回结构化桌面状态（不含截图像素）。' }];
+    }
+    throw error;
+  }
   const captureRoot = await fs.realpath(path.join(os.tmpdir(), 'newmark2dsh-computer-use'));
   const target = await fs.realpath(result.image_path);
   const relative = path.relative(captureRoot, target);

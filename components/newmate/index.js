@@ -9,6 +9,7 @@ import { createNewMateMcp, MCP_ROUTE } from './lib/mcp.js';
 import { createNewMateSearch } from './lib/web-search.js';
 import { createConversationBridge } from './lib/conversations.js';
 import { createAskTool, NEWMATE_ASK_TOOL } from './lib/ask.js';
+import { createOfficialCuaBridge } from './lib/official-cua-bridge.js';
 import { coreMemoryDefinition } from './lib/core-memory.js';
 import { interimDefinition } from './lib/interim.js';
 import { createWechatChannel } from './lib/wechat-channel.js';
@@ -16,7 +17,7 @@ import { CLAWBOT_FILE, createCommunicationFamily } from './lib/communication-too
 import { MONITOR_DEFAULTS, uniqueRoots } from './lib/workspace-diff.js';
 import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
-import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme } from '../computeruse/lib/desktop-pet.js';
+import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression } from '../computeruse/lib/desktop-pet.js';
 import { probeDesktop } from '../../lib/core-restart.js';
 import { officialCuActive } from '../computeruse/lib/official-cu-provider.js';
 export const name = 'newmark-newmate';
@@ -46,14 +47,25 @@ export function apply(ctx, config) {
     if(!answer.ok)throw Error(answer.error||'陪伴桌宠未能启动');
     return answer;
   });
-  const environment=()=>{const pet=companionPetEvents();let busy=false;try{const agents=ctx.get?.('agents')?.list?.()||[],jobs=ctx.get?.('jobs');busy=agents.some(a=>a.status==='running'||a.inbox?.nextTurn?.length>0||a.inbox?.nextStep?.length>0)||Boolean(jobs&&[undefined,...agents].some(a=>jobs.list(a?.id).some(j=>['running','stopping'].includes(j.status))));}catch{busy=true;}return{ready:pet.running&&pet.statusAgeMs<2000&&pet.window?.user_desktop_active===true,readerFocused:pet.window?.reader_focused===true,busy:busy||pet.window?.cu===true,idleMs:pet.window?.input_idle_ms??0};};
+  const environment=()=>{const pet=companionPetEvents();let busy=false;try{const agents=(ctx.get?.('agents')?.list?.()||[]).filter((a)=>!a?.id?.startsWith?.('newmate-cua-')),jobs=ctx.get?.('jobs');busy=agents.some(a=>a.status==='running'||a.inbox?.nextTurn?.length>0||a.inbox?.nextStep?.length>0)||Boolean(jobs&&[undefined,...agents].some(a=>jobs.list(a?.id).some(j=>['running','stopping'].includes(j.status))));}catch{busy=true;}return{ready:pet.running&&pet.statusAgeMs<2000&&pet.window?.user_desktop_active===true,readerFocused:pet.window?.reader_focused===true,busy:busy||pet.window?.cu===true,idleMs:pet.window?.input_idle_ms??0};};
   /**
    * The check-in reads the last ten DSH conversations through the conversation bridge's own bounded,
    * read-only seams (created below, evaluated lazily). A host without those services answers
    * "unavailable" in the digest instead of failing the run.
    */
   const dshConversations = () => (conversations ? { list: (args) => conversations.list(args), read: (args) => conversations.read(args) } : null);
-  const mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
+  let mate = null;
+  const officialCua = createOfficialCuaBridge({
+    ctx,
+    root: resolveRoot(config),
+    getModel: () => {
+      const selection = readCoreSelection({ core });
+      return selection?.ok ? { provider: selection.provider, model: selection.model } : null;
+    },
+    getMate: () => mate,
+    logger: ctx.logger,
+  });
+  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
   /**
    * The WeChat ClawBot channel. Driven from the settings page (one button, two states) and
    * independent of the companion switches: it forwards the final reply of a run the WeChat message
@@ -111,7 +123,7 @@ export function apply(ctx, config) {
   ctx.effect(()=>ctx.tools.register({name:'newmate_mcp_info',description:'Enable the NewMate MCP credential and return its endpoint path and local token file. The token is not returned in chat.',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'object'},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},execute:mcp.info}),'newmate-mcp-info');
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path:MCP_ROUTE,handler:mcp.handler}),'newmate-mcp');
   if (core) core.newMate = mate;
-  ctx.effect(() => () => { mate.stop(); wechat.stop().catch(e=>ctx.logger?.warn?.(e.message)); conversations.stop().catch(e=>ctx.logger?.warn?.(e.message)); if (core?.newMate === mate) delete core.newMate; }, 'newmate-bridge');
+  ctx.effect(() => () => { mate.stop(); officialCua.dispose().catch(e=>ctx.logger?.warn?.(e.message)); wechat.stop().catch(e=>ctx.logger?.warn?.(e.message)); conversations.stop().catch(e=>ctx.logger?.warn?.(e.message)); if (core?.newMate === mate) delete core.newMate; }, 'newmate-bridge');
   /**
    * A stored WeChat session resumes by itself after a boot or a plugin update: no QR, no user
    * action. Without this the channel looks connected (the state file says so) while receiving

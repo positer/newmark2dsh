@@ -229,7 +229,7 @@ import {
 import { runAgentLoop } from './lib/loop.js';
 import { admitImages, visualToolContent } from './lib/visual.js';
 import { claimNewMateRun } from '../../lib/newmate-context.js';
-import { detectPresentation, executeOne, hasToolCatalog, probeToolCatalog, readToolSchemas } from '../../lib/tool-batch.js';
+import { detectPresentation, executeOne, executeOneWithContexts, hasToolCatalog, probeToolCatalog, readToolSchemas } from '../../lib/tool-batch.js';
 import { JUDGE_SYSTEM_PROMPT, createLlmStreamFn, excerpt, toolCallArgumentsChecked, toolCallKey } from './lib/llm-seam.js';
 import { readCoreSelection, verifyModelAvailable } from './lib/core-model.js';
 
@@ -856,13 +856,14 @@ export function createAgentApi({
             // one surface and executing another is the bypass this pairing exists to avoid — a
             // tool the list showed but the resolved layer does not carry would answer
             // `UNKNOWN_TOOL` at call time.
-            const outcome = await executeOne(view.tools, {
+            const batch = await executeOneWithContexts(view.tools, {
               callId: `agent-api-run:${callId}`,
               name,
               arguments: args ?? {},
               signal,
               ...(reach === undefined ? {} : { agent: reach }),
             });
+            const outcome = batch.result;
             const classified = classifyToolResult(name, outcome);
             if (classified.exit !== EXIT_OK) {
               const error = new Error(classified.error);
@@ -871,7 +872,10 @@ export function createAgentApi({
               throw error;
             }
             return {
-              content: await visualToolContent(name, classified.result, view, selection, signal),
+              content: await visualToolContent(name, classified.result, view, selection, signal, {
+                renderedContent: outcome?.content,
+                additionalContexts: batch.additionalContexts,
+              }),
               details: { exit: EXIT_OK },
             };
           },
@@ -905,6 +909,23 @@ export function createAgentApi({
         async execute(callId, args) {
           counters.toolCalls += 1;
           const result = await definition.execute(args ?? {}, { signal });
+          if (result && typeof result === 'object' && result.__newmarkToolResult === true) {
+            const outcome = result.outcome;
+            const classified = classifyToolResult(name, outcome);
+            if (classified.exit !== EXIT_OK) {
+              const error = new Error(classified.error);
+              error.code = classified.code;
+              error.exit = classified.exit;
+              throw error;
+            }
+            return {
+              content: await visualToolContent(name, classified.result, view, selection, signal, {
+                renderedContent: outcome?.content,
+                additionalContexts: result.additionalContexts,
+              }),
+              details: { exit: EXIT_OK },
+            };
+          }
           return { content: await visualToolContent(name, result, view, selection, signal), details: { exit: EXIT_OK } };
         },
       });

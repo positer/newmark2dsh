@@ -211,7 +211,9 @@ export function createLoopStatus(now = Date.now) {
       } else if (type === 'tool_execution_start') {
         active.phase = 'tool';
         active.currentTool = typeof view?.tool === 'string' ? view.tool : null;
-        if (view?.tool === 'computer_use') active.used.add('computer_use');
+        if (view?.tool === 'computer_use' || view?.tool === 'screen_capture' || view?.tool === 'cua' || view?.tool === 'cua_run_code') {
+          active.used.add(view.tool);
+        }
       } else if (type === 'tool_execution_end') {
         active.toolCalls += 1;
         active.currentTool = null;

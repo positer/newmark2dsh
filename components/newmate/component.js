@@ -10,6 +10,7 @@ import { detectPresentation, executeOne, readToolSchemas } from '../../lib/tool-
 import { createMemoryContext, retrieveLongTermMemory } from './lib/memory-context.js';
 import { computerUseCaller, withComputerUseCaller, withComputerUseOwner } from '../../lib/cu-caller.js';
 import { createLoopStatus } from './lib/agent-loop.js';
+import { OFFICIAL_CU_TOOLS } from './lib/official-cua-bridge.js';
 import { NEWMATE_SEARCH_TOOL } from './lib/web-search.js';
 import { NEWMATE_ASK_TOOL, createAskTool, ASK_MIN_OPTIONS, ASK_MAX_OPTIONS, ASK_QUESTION_MAX_CHARS, ASK_LABEL_MAX_CHARS } from './lib/ask.js';
 import {PROACTIVE_STYLE,proactiveMessageGate} from './lib/proactive-message.js';
@@ -100,7 +101,7 @@ export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use', 'screen_capture']
  * background bookkeeping, and a file can never be recalled once it has been sent - which is also why
  * sending one is not something an unprompted self-check may decide to do.
  */
-export const NEWMATE_REQUEST_TOOLS = Object.freeze([...NEWMATE_CU_TOOLS, NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'newmate_wechat_send_file']);
+export const NEWMATE_REQUEST_TOOLS = Object.freeze([...NEWMATE_CU_TOOLS, ...OFFICIAL_CU_TOOLS, NEWMATE_SEARCH_TOOL, NEWMATE_ASK_TOOL, 'newmate_wechat_send_file']);
 /**
  * The ComputerUse owner a NewMate run binds for its whole duration.
  *
@@ -132,11 +133,15 @@ export function newMateRunTools({ automatic = false, origin, officialCu = false,
 }
 
 function isGeneralHostTool({ name }) {
-  return !NEWMATE_RUN_TOOLS.includes(name) && !/^(newmate_|memory_lab_|shortMemory_|agent_api_|heartbeat_)/i.test(name)
+  return !NEWMATE_RUN_TOOLS.includes(name) && !OFFICIAL_CU_TOOLS.includes(name)
+    && !/^(newmate_|memory_lab_|shortMemory_|agent_api_|heartbeat_)/i.test(name)
     && !['run_code', 'goal_restore', 'compact_context'].includes(name);
 }
 
-export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false, trustedWorkspaceRoots = null, privateTools = {}, communicationFamily = null }) {
+export function createNewMate({ root, tools, agents, goals = () => null, now = Date.now, logger, onNotify = async () => {}, onCompanion = async () => {}, onPresence = () => {}, onPetExpression = () => {}, officialCua = null, environment=()=>({ready:true,idleMs:2*MINUTE}), dshConversations = null, hasOfficialCu = () => false, trustedWorkspaceRoots = null, privateTools = {}, communicationFamily = null }) {
+  const setPetExpression = (name, options = {}) => {
+    try { onPetExpression?.(name, options); } catch {}
+  };
   const failures = createErrorLog({root,logger});
   // The live view of the run in flight: what the page, newmate_state and the MCP status read.
   const live = createLoopStatus(now);
@@ -568,22 +573,33 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * while it runs rather than claiming the turn is over.
    */
   async function releaseComputerUse(taskId) {
-    if (!live.used('computer_use')) return;
+    const usedPluginCu = live.used('computer_use');
+    const usedOfficialCu = live.used('cua') || live.used('cua_run_code');
+    if (!usedPluginCu && !usedOfficialCu) return;
     live.note('releasing');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), NEWMATE_CU_RELEASE_TIMEOUT_MS);
     timer.unref?.();
     try {
-      for (const mouse_mode of ['real', 'virtual']) {
-        try {
-          await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
-            callId: `newmate-release:${taskId}:${mouse_mode}`,
-            name: 'computer_use',
-            arguments: { action: 'takeover_stop', mouse_mode },
-            signal: controller.signal,
-          }));
-        } catch (error) {
-          failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message) });
+      if (usedPluginCu) {
+        const modes = hasOfficialCu() ? ['virtual'] : ['real', 'virtual'];
+        for (const mouse_mode of modes) {
+          try {
+            await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
+              callId: `newmate-release:${taskId}:${mouse_mode}`,
+              name: 'computer_use',
+              arguments: { action: 'takeover_stop', mouse_mode },
+              signal: controller.signal,
+            }));
+          } catch (error) {
+            failures.record({ where: 'newmate/computeruse-release', code: error.code || 'computeruse_release_failed', message: String(error.message) });
+          }
+        }
+      }
+      if (usedOfficialCu) {
+        try { await officialCua?.releaseInputs?.(controller.signal); }
+        catch (error) {
+          failures.record({ where: 'newmate/official-cu-release', code: error.code || 'official_cu_release_failed', message: String(error.message) });
         }
       }
     } finally {
@@ -696,7 +712,20 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const recent = activeEpochMessages(currentForRun);
         const history = automatic?recent.slice(-6).map(({role,text,at,proactive})=>({role,text:text.slice(0,500),at,proactive})):recent.slice(-16);
         const catalog = runCatalog({ automatic, origin: task.origin });
+        const cuaReady = !automatic && !task.localText && officialCua && hasOfficialCu()
+          ? await officialCua.prepare({ fallbackScope: catalog.scope })
+          : null;
+        const runPrivateTools = cuaReady
+          ? { ...catalog.privateTools, [cuaReady.toolName]: cuaReady.definition }
+          : catalog.privateTools;
+        const runAllowNames = cuaReady
+          ? [...catalog.names.filter((name) => !OFFICIAL_CU_TOOLS.includes(name)), cuaReady.toolName]
+          : catalog.names;
         const memory = nativeMemory(catalog);
+        const withOfficialGuidance = (prefix) => (cuaReady?.guidance
+          ? `${prefix}\n\n## 官方 DSH Computer Use API 参考（仅用户明确要求操作实体桌面时使用）\n${cuaReady.guidance}`
+          : prefix);
+        if (!automatic && !task.localText) setPetExpression('thinking', { durationMs: 60000 });
         /**
          * Two times, both local and both labelled: when this run started, and when the user actually
          * sent the message it is answering. A queued or steered turn can be minutes later than the
@@ -736,7 +765,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           return {
             ok: true,
             reason: 'loop_context_near_limit',
-            systemPrompt: `${freshMemory.prefix}\n\n${JUDGE_SYSTEM_PROMPT}`,
+            systemPrompt: `${withOfficialGuidance(freshMemory.prefix)}\n\n${JUDGE_SYSTEM_PROMPT}`,
             messages: [{
               role: 'user',
               content: [{
@@ -746,10 +775,26 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             }],
           };
         };
+        const onLoopEvent = (event) => {
+          live.event(event);
+          if (automatic) return;
+          const type = String(event?.type ?? '');
+          if (type === 'tool_execution_start') {
+            if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
+              setPetExpression('working', { durationMs: 60000 });
+            }
+          } else if (type === 'tool_execution_end') {
+            if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
+              setPetExpression('thinking', { durationMs: 60000 });
+            }
+          } else if (type === 'agent_start' || type === 'turn_start') {
+            setPetExpression('thinking', { durationMs: 60000 });
+          }
+        };
         let outcome;
-        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,privateTools:catalog.privateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:event=>live.event(event),...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>{lastLoopBudget={...sample,epoch:store.peek().contextEpoch.id};}}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
+        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(memory.prefix),privateTools:runPrivateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>{lastLoopBudget={...sample,epoch:store.peek().contextEpoch.id};}}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
           prompt: `${timeLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
-          tools: { allow: catalog.names }, timeout_ms: automatic?45000:120000, max_steps: automatic?3:0,
+          tools: { allow: runAllowNames }, timeout_ms: automatic?45000:600000, max_steps: automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{reply:{type:'boolean'},notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
         active.signal.throwIfAborted();
@@ -795,8 +840,15 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             }
           });
           await notify({ ...message, text: bubbleText(message), rich_text: message.text });
+          if (!automatic) {
+            const snap = live.snapshot();
+            const isIdea = snap.toolCalls > 0 || Boolean(snap.thinking?.text);
+            setPetExpression(isIdea ? 'idea' : 'happy', { durationMs: isIdea ? 4500 : 3800 });
+          } else {
+            setPetExpression('happy', { durationMs: 3800 });
+          }
         }else if(speculable){store.change(s=>{s.initiative.prepared={text:answer,plain:reply.plain,subject,at:now(),expiresAt:now()+PREPARED_TTL_MS,taskId:task.id,reason:lateGate,...reply.brief?{brief:reply.brief}:{}};s.initiative.lastOutcome='prepared:'+lateGate;s.tasks.find(t=>t.id===task.id).suppressed='prepared:'+lateGate;});}
-        else store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else if(automatic){s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});
+        else {store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else if(automatic){s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});if(!automatic)setPetExpression('neutral',{durationMs:0});}
       }
       store.change(s => {
         const finished = now();
@@ -824,6 +876,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       });
     } catch (error) {
       const paused=automatic&&active.signal.aborted&&!stopped;
+      if (!stopped && !paused && !manualRestart && !userPreempted) setPetExpression('confused', { durationMs: 4500 });
+      else if (paused || stopped || userPreempted) setPetExpression('neutral', { durationMs: 0 });
       /**
        * A refusal before anything was attempted is not the answer to a scheduled item (2026-10-29).
        * The todo returns to `pending` with a backoff and a reason the panel shows, and the attempt
@@ -1194,6 +1248,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     pendingAsk = null;
     current.removeAbort?.();
     current.resolve(result);
+    if (running && !activeAutomatic) setPetExpression('thinking', { durationMs: 60000 });
     return current;
   }
   async function ask(args, execution) {
@@ -1210,6 +1265,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if (problem) return { ok: false, code: 'invalid_question', error: problem };
     if (execution?.signal?.aborted) return { ok: false, code: 'question_aborted', error: 'the run was cancelled before the question was shown', questionId: null };
     const id = randomUUID();
+    setPetExpression('confused', { durationMs: 0 });
     return new Promise((resolve) => {
       const onAbort = () => settleAsk({ ok: false, code: 'question_aborted', error: 'the run was cancelled before the user answered', questionId: id });
       execution?.signal?.addEventListener?.('abort', onAbort, { once: true });

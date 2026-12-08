@@ -212,7 +212,7 @@ export function createConversationBridge({ services, now = Date.now, log = () =>
     for (const record of Array.isArray(records) ? records : []) {
       const header = record?.header ?? {};
       const sessionId = typeof header.id === 'string' ? header.id : '';
-      if (!sessionId || seen.has(sessionId)) continue;
+      if (!sessionId || sessionId.startsWith('newmate-cua-') || seen.has(sessionId)) continue;
       seen.add(sessionId);
       rows.push({ header, sessionId, createdAt: Number.isFinite(header.createdAt) ? header.createdAt : 0, live: record.live === true, persisted: record.persisted === true });
     }

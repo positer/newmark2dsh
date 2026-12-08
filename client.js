@@ -2340,7 +2340,7 @@ function readPageGlobals() {
             function toolAction(tool) {
               const name=String(tool||'');
               if (/^memory_lab_/.test(name)||/^shortMemory_/.test(name)) return '查看记忆';
-              if (name==='computer_use'||name==='screen_capture') return '控制电脑';
+              if (name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return '控制电脑';
               if (name==='newmate_ask') return '询问用户';
               return '调用工具';
             }

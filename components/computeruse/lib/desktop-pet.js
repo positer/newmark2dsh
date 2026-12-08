@@ -20,12 +20,29 @@ let shellExe = '';
 let readerUntil = 0;
 let bubbleDark = true;
 let cuMode='virtual',spacePreview={};
+export const DESKTOP_PET_EXPRESSIONS = Object.freeze(['neutral', 'thinking', 'idea', 'happy', 'confused', 'working']);
+let expressionSeq = 0;
+let petExpression = { name: 'neutral', id: '', setAt: 0, expiresAt: 0 };
+export function updateDesktopPetExpression(name = 'neutral', { durationMs = 0, id } = {}) {
+  const next = String(name || 'neutral');
+  if (!DESKTOP_PET_EXPRESSIONS.includes(next)) throw Error('无效桌宠表情: ' + next);
+  const nowMs = Date.now();
+  const ttl = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : 0;
+  petExpression = {
+    name: next,
+    id: typeof id === 'string' && id ? id : `${next}-${nowMs.toString(36)}-${++expressionSeq}`,
+    setAt: nowMs,
+    expiresAt: ttl > 0 ? nowMs + ttl : 0,
+  };
+  syncMode();
+  return { ok: true, expression: { ...petExpression } };
+}
 export function updateDesktopPetCU({mouseMode='virtual',preview}={}){cuMode=mouseMode;if(preview)spacePreview=preview;syncMode();return{ok:true};}
 export function updateDesktopPetTheme(dark){if(typeof dark!=='boolean')throw Error('主题无效');if(bubbleDark!==dark){bubbleDark=dark;syncMode();}return{ok:true,dark};}
 let openChat = {id:''};
 const notices = [];
 export const petPresentation = ({companion=false,cu=false}={}) => ({visible:companion||cu,companion,cu,outline:cu});
-function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,cuMode,spacePreview};}
+function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,cuMode,spacePreview,expression:petExpression};}
 function syncMode() {if(record)fs.writeFileSync(path.join(record.directory,'mode.json'),JSON.stringify(mode()));}
 export function updateDesktopPetFocus(until) {readerUntil=Number.isFinite(until)?until:0;syncMode();}
 export function companionPetEvents() {
@@ -99,6 +116,7 @@ export function desktopPetContract() {
     kind: 'virtual-desktop-pet', name: 'NewMate', platform: 'win32', click_through: 'transparent-pixels-only',
     bounds_source: 'pet-monitor', draggable: true, topmost: true,
     motion: { pet: 'damped-spring-squash-stretch', entrance: true, click: true, exit: true, viewer: 'reversible-smooth-proportional-zoom' },
+    expressions: [...DESKTOP_PET_EXPRESSIONS],
     size_menu: { trigger: 'plugin-settings', min:0.3, max:3, continuous:true, default:1, base_size_ratio:0.75, scope: 'shared-user-root', persistent: true, initial_size: 'last-selected-multiplier', renderer:'WebView2', appearance:'DSH Menu DOM and live ordered CSS', plugin_css_overrides:true, fallback:'native menu when DSH theme is unavailable' },
     outline: { source: 'image-alpha-silhouette', colors: ['#000000', '#ffffff', '#000000', '#ffffff'], cycle_ms: 3000, hidden_while_any_viewer_expanded: true },
     viewer: { read_only: true, input_forwarding: false, full_screen: 'monitor-containing-pet', close: ['pet-click', 'Escape'], capture: 'isolated-process/EnumDesktopWindows/PrintWindow', stale_frame_timeout_ms: 3000 },
