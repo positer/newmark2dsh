@@ -326,7 +326,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   let pendingStartupChecks = null;
   const startupLifetime = new AbortController();
   let refreshPromise = null;
-  let hintRefresh = null, hintRetryAt = 0, lastLoopBudget = null;
+  let hintRefresh = null, hintRetryAt = 0, lastLoopBudget = null, backgroundSweep = null;
   const hintStore = durableState(path.join(root, 'newMate', 'companion-hints.json'), { at: 0, hints: [] });
   function companionHints() {
     const saved = hintStore.read();
@@ -582,8 +582,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     timer.unref?.();
     try {
       if (usedPluginCu) {
-        const modes = hasOfficialCu() ? ['virtual'] : ['real', 'virtual'];
-        for (const mouse_mode of modes) {
+        for (const mouse_mode of ['virtual', 'real']) {
           try {
             await withComputerUseOwner(NEWMATE_CU_OWNER, () => executeOne(tools, {
               callId: `newmate-release:${taskId}:${mouse_mode}`,
@@ -713,14 +712,13 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const history = automatic?recent.slice(-6).map(({role,text,at,proactive})=>({role,text:text.slice(0,500),at,proactive})):recent.slice(-16);
         const catalog = runCatalog({ automatic, origin: task.origin });
         const cuaReady = !automatic && !task.localText && officialCua && hasOfficialCu()
-          ? await officialCua.prepare({ fallbackScope: catalog.scope })
+          ? await officialCua.prepare()
           : null;
         const runPrivateTools = cuaReady
           ? { ...catalog.privateTools, [cuaReady.toolName]: cuaReady.definition }
           : catalog.privateTools;
-        const runAllowNames = cuaReady
-          ? [...catalog.names.filter((name) => !OFFICIAL_CU_TOOLS.includes(name)), cuaReady.toolName]
-          : catalog.names;
+        const runAllowNames = catalog.names.filter((name) => !OFFICIAL_CU_TOOLS.includes(name));
+        if (cuaReady) runAllowNames.push(cuaReady.toolName);
         const memory = nativeMemory(catalog);
         const withOfficialGuidance = (prefix) => (cuaReady?.guidance
           ? `${prefix}\n\n## 官方 DSH Computer Use API 参考（仅用户明确要求操作实体桌面时使用）\n${cuaReady.guidance}`
@@ -744,12 +742,12 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           ? await retrieveLongTermMemory(tools, task, active.signal, { epoch: currentForRun.contextEpoch, shortMemory: memory.shortMemory, agent: catalog.reach })
           : '';
         if (shouldRecall) active.signal.throwIfAborted();
-        const buildContextNearLimitHandler = () => async ({ context: loopContext, signal: loopSignal }) => {
+        const buildContextNearLimitHandler = () => async ({ context: loopContext, signal: loopSignal, trigger }) => {
           const loopMessages = formatLoopMessagesForSweep(loopContext?.messages || []);
           const loopTranscript = formatSweepTranscript(loopMessages);
           const loopAnchors = extractContextAnchors(loopMessages);
           const refreshed = await refreshContext({
-            reason: 'loop_context_near_limit',
+            reason: trigger || 'loop_context_near_limit',
             source: 'loop',
             transcript: loopTranscript,
             anchors: loopAnchors,
@@ -764,7 +762,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             : '';
           return {
             ok: true,
-            reason: 'loop_context_near_limit',
+            reason: trigger || 'loop_context_near_limit',
             systemPrompt: `${withOfficialGuidance(freshMemory.prefix)}\n\n${JUDGE_SYSTEM_PROMPT}`,
             messages: [{
               role: 'user',
@@ -792,7 +790,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           }
         };
         let outcome;
-        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(memory.prefix),privateTools:runPrivateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>{lastLoopBudget={...sample,epoch:store.peek().contextEpoch.id};}}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
+        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(memory.prefix),privateTools:runPrivateTools,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation:conversationOf(task),session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:noteContextBudget}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
           prompt: `${timeLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
           tools: { allow: runAllowNames }, timeout_ms: automatic?45000:600000, max_steps: automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{reply:{type:'boolean'},notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200}},required:['notify','text'],additionalProperties:false } } : {}),
@@ -977,15 +975,30 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     return lines.join('\n')+'\n';
   }
   function refreshStatus(){return{...refreshState};}
+  function noteContextBudget(sample) {
+    const state = store.peek();
+    const epoch = state.contextEpoch.id;
+    lastLoopBudget = { ...sample, epoch };
+    // Save the threshold crossing, not every streamed measurement. A host
+    // exit before settlement can then still trigger idle recovery after boot.
+    if (sample.tokens >= sample.thresholdTokens
+      && (state.contextBudgetSample?.epoch !== epoch
+        || (sample.tokens >= sample.windowTokens && state.contextBudgetSample.tokens < sample.windowTokens))) {
+      store.change(s => { s.contextBudgetSample = lastLoopBudget; });
+    }
+  }
   function contextBudgetStatus(state = store.peek()){
     const { messages, chars } = contextHistorySize(state);
-    const sample = lastLoopBudget?.epoch === state.contextEpoch?.id ? lastLoopBudget : null;
+    const epoch = state.contextEpoch?.id;
+    const sample = state.contextBudgetSample?.epoch === epoch ? state.contextBudgetSample
+      : lastLoopBudget?.epoch === epoch ? lastLoopBudget : null;
     const nearLimit = sample ? sample.tokens >= sample.thresholdTokens : false;
     return { messages, chars, nearLimit, hardLimit: sample ? sample.tokens >= sample.windowTokens : false,
       code: nearLimit ? 'tokens' : '', tokens: sample?.tokens ?? null,
       modelWindowTokens: sample?.windowTokens ?? null, thresholdTokens: sample?.thresholdTokens ?? null };
   }
   async function refreshContext({reason='manual_refresh',source='user',transcript=null,anchors=null,signal}={}){
+    signal = signal ? AbortSignal.any([startupLifetime.signal, signal]) : startupLifetime.signal;
     hintRefresh?.abort();
     if(refreshPromise)return refreshPromise;
     if(source==='user'&&running){
@@ -1000,6 +1013,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       const startedAt=now();
       refreshState={running:true,source,reason,startedAt,finishedAt:0,lastResult:refreshState.lastResult,lastError:null};
       try{
+        signal.throwIfAborted();
         const snapshot=store.read();
         const epochMsgs=activeEpochMessages(snapshot);
         const computedAnchors=[...new Set([...(Array.isArray(anchors)?anchors:[]),...extractContextAnchors(epochMsgs)])].slice(0,12);
@@ -1017,8 +1031,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
               max_steps:MEMORY_SWEEP_MAX_STEPS,
               output_schema:MEMORY_SWEEP_OUTPUT_SCHEMA,
             },
-            signal:signal||new AbortController().signal,
+            signal,
           }));
+          signal.throwIfAborted();
           const classified=classifyToolResult('agent_api_send',outcome);
           if(classified.exit!==0)throw Error(classified.error||'Agent API 调用失败');
           const env=classified.result;
@@ -1030,6 +1045,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           sweepData=structured;
           sweepOk=true;
         }catch(error){
+          signal.throwIfAborted();
           sweepError=String(error?.message||error||'memory_sweep_failed');
           failures.record({where:'newmate/memory-sweep',code:error?.code||'memory_sweep_failed',message:sweepError,fields:{reason,source}});
           if(source==='user'){
@@ -1043,6 +1059,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           }
         }
         const checksSnapshot=await collectStartupChecks(signal);
+        signal.throwIfAborted();
         const freshMemory=nativeMemory();
         const at=now();
         let epoch=null;
@@ -1068,6 +1085,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             startupChecksAt:checksSnapshot.collectedAt,
           };
           s.contextEpoch=epoch;
+          delete s.contextBudgetSample;
           s.contextEpochs=[...(Array.isArray(s.contextEpochs)?s.contextEpochs:[]),epoch].slice(-200);
           s.startupChecks=checksSnapshot;
           s.initiative.autoSweepAt=at;
@@ -1090,11 +1108,15 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const env = environment();
     if(!budget.nearLimit || env.ready === false || env.busy || env.readerFocused || env.idleMs < MINUTE)return null;
     if(now()-Number(state.initiative?.autoSweepAt||0)<AUTO_SWEEP_COOLDOWN_MS)return null;
+    const controller = new AbortController();
+    backgroundSweep = controller;
     try{
-      return await refreshContext({reason:budget.hardLimit?'context_hard_limit':'context_near_limit',source:'auto'});
+      return await refreshContext({reason:budget.hardLimit?'context_hard_limit':'context_near_limit',source:'auto',signal:controller.signal});
     }catch(error){
-      failures.record({where:'newmate/auto-refresh',code:error?.code||'auto_refresh_failed',message:String(error?.message||error)});
+      if (!controller.signal.aborted) failures.record({where:'newmate/auto-refresh',code:error?.code||'auto_refresh_failed',message:String(error?.message||error)});
       return null;
+    } finally {
+      if (backgroundSweep === controller) backgroundSweep = null;
     }
   }
   /**
@@ -1701,6 +1723,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       if(words.length>16000)throw Error('消息须为 1–16000 字符');
       const prompt=withAttachments(words,files);
       hintRefresh?.abort();
+      backgroundSweep?.abort();
       const caller=computerUseCaller(execution),origin=caller?.startsWith('dsh-session:')?caller.slice('dsh-session:'.length):undefined;
       const inputId=randomUUID(),sentAt=now();
       let task,mode='start',abortActive=false,userMessage=null;

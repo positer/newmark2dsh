@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { officialCuActive } from '../../computeruse/lib/official-cu-provider.js';
 import { executeOneWithContexts, safeGetTool } from '../../../lib/tool-batch.js';
 import { ASK_LABEL_MAX_CHARS, ASK_MAX_OPTIONS, ASK_MIN_OPTIONS, ASK_QUESTION_MAX_CHARS } from './ask.js';
@@ -10,13 +12,30 @@ const CUA_PROMPT_SECTION_NAME = 'computer-use:dsh-cua';
 const SIDE_AGENT_PREFIX = 'newmate-cua-';
 
 let cachedSessionModules = null;
+function hostModule(name) {
+  // The Desktop host is loaded from app.asar; a profile plugin is installed outside
+  // that dependency tree and may even see a second copy from the standalone CLI.
+  for (const anchor of [process.argv[1], process.resourcesPath && path.join(process.resourcesPath,
+    'app.asar', 'dsh', 'package.json'), import.meta.url]) {
+    if (!anchor) continue;
+    try {
+      return import(pathToFileURL(createRequire(anchor).resolve('@deepseek-ai/' + name)).href);
+    } catch {
+      // Try the next host/package layout.
+    }
+  }
+  return Promise.resolve(null);
+}
+
 async function loadSessionModules() {
   if (cachedSessionModules) return cachedSessionModules;
   try {
-    const [{ ArraySessionData }, { buildSessionHeader }] = await Promise.all([
-      import('@deepseek-ai/dsh-session-data'),
-      import('@deepseek-ai/dsh-session'),
+    const [data, session] = await Promise.all([
+      hostModule('dsh-session-data'),
+      hostModule('dsh-session'),
     ]);
+    const { ArraySessionData } = data || {};
+    const { buildSessionHeader } = session || {};
     if (typeof ArraySessionData === 'function' && typeof buildSessionHeader === 'function') {
       cachedSessionModules = { ArraySessionData, buildSessionHeader };
       return cachedSessionModules;
@@ -31,7 +50,7 @@ let cachedQuestionError = null;
 async function createCancelledError(message) {
   if (!cachedQuestionError) {
     try {
-      const mod = await import('@deepseek-ai/dsh-user-questions');
+      const mod = await hostModule('dsh-user-questions');
       if (typeof mod?.UserQuestionError === 'function') cachedQuestionError = mod.UserQuestionError;
     } catch {
       /* Fallback below when dsh-user-questions is not installed in unit tests. */
@@ -90,15 +109,17 @@ function normalizeConsentOptions(q) {
  * PTC conversations alike, while routing consent prompts back to `mate.ask` and passing through
  * screenshot attachments intact.
  */
-export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getMate = () => null, logger } = {}) {
+export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getMate = () => null,
+  logger, sessionModules = loadSessionModules } = {}) {
   let handle = null;
   let agent = null;
   let creating = null;
   let disposed = false;
+  const registry = () => ctx?.get?.('agents') ?? ctx?.agents;
 
   const syncAgentModel = (target) => {
     const model = getModel?.();
-    if (!target?.options || !model?.provider || !model?.model) return;
+    if (!handle || !target?.options || !model?.provider || !model?.model) return;
     target.options.provider = model.provider;
     target.options.model = model.model;
   };
@@ -134,7 +155,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
           }
         }
         return { answers };
-      })
+      }, { global: true })
     : null;
 
   async function disposeAgent() {
@@ -148,13 +169,14 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
     }
   }
 
-  async function ensureAgent(fallbackScope) {
+  async function ensureAgent() {
     if (disposed || !officialCuActive(ctx)) {
       await disposeAgent();
       return null;
     }
     if (agent) {
-      const alive = typeof ctx?.agents?.get === 'function' ? ctx.agents.get(agent.id) === agent : true;
+      const agents = registry();
+      const alive = typeof agents?.get === 'function' ? agents.get(agent.id) === agent : true;
       if (alive) {
         syncAgentModel(agent);
         return agent;
@@ -163,14 +185,16 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
     }
     if (!creating) {
       creating = (async () => {
-        const agents = ctx?.agents;
-        const modules = await loadSessionModules();
+        const agents = registry();
+        const modules = await sessionModules();
         if (agents && typeof agents.createFromData === 'function' && modules) {
           const cwd = path.resolve(root || process.cwd(), 'Work');
           fs.mkdirSync(cwd, { recursive: true });
           const model = getModel?.();
           const id = `${SIDE_AGENT_PREFIX}${randomUUID()}`;
-          const header = modules.buildSessionHeader(id, { cwd, origin: 'side', delegationDepth: 0 });
+          // NewMate calls the exposed CUA program directly. The PTC root exposes
+          // only run_code, so inheriting the desktop's default preset can hide it.
+          const header = modules.buildSessionHeader(id, { cwd, origin: 'side', delegationDepth: 0, agentPreset: 'standard' });
           const data = new modules.ArraySessionData({ header, inheritedEventCount: 0, events: [] });
           const created = await agents.createFromData(data, {
             mode: 'create',
@@ -185,15 +209,6 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
           syncAgentModel(agent);
           return agent;
         }
-        if (fallbackScope) {
-          const found = safeGetTool(ctx?.tools, 'cua_run_code', fallbackScope)
-            || safeGetTool(ctx?.tools, 'cua', fallbackScope);
-          if (found) {
-            agent = fallbackScope;
-            syncAgentModel(agent);
-            return agent;
-          }
-        }
         return null;
       })().catch((error) => {
         logger?.warn?.(`newmate/official-cua: create side agent failed: ${error?.message ?? error}`);
@@ -205,8 +220,9 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
 
   async function readGuidance(targetAgent) {
     try {
-      if (typeof ctx?.systemPrompt?.assemble !== 'function') return '';
-      const assembly = await ctx.systemPrompt.assemble({ scope: targetAgent });
+      const prompt = ctx?.get?.('systemPrompt') ?? ctx?.systemPrompt;
+      if (typeof prompt?.assemble !== 'function') return '';
+      const assembly = await prompt.assemble({ scope: targetAgent });
       const section = (assembly?.sections || []).find((entry) => entry?.name === CUA_PROMPT_SECTION_NAME);
       return typeof section?.text === 'string' ? section.text.trim() : '';
     } catch {
@@ -214,12 +230,12 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
     }
   }
 
-  async function prepare({ fallbackScope } = {}) {
+  async function prepare() {
     if (disposed || !officialCuActive(ctx)) {
       await disposeAgent();
       return null;
     }
-    const targetAgent = await ensureAgent(fallbackScope);
+    const targetAgent = await ensureAgent();
     if (!targetAgent) return null;
     const def = safeGetTool(ctx?.tools, 'cua_run_code', targetAgent)
       || safeGetTool(ctx?.tools, 'cua', targetAgent);
@@ -243,8 +259,9 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
             signal: opSignal ?? signal,
             agent: targetAgent,
           });
-          return typeof ctx?.agents?.withInitiator === 'function'
-            ? ctx.agents.withInitiator(targetAgent, call)
+          const agents = registry();
+          return typeof agents?.withInitiator === 'function'
+            ? agents.withInitiator(targetAgent, call)
             : call();
         };
         const batch = typeof targetAgent.runMaintenance === 'function'
@@ -275,6 +292,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
   async function dispose() {
     disposed = true;
     try { unregisterQuestions?.(); } catch {}
+    await creating;
     await disposeAgent();
   }
 

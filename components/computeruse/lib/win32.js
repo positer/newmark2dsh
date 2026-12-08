@@ -5260,7 +5260,7 @@ function startTakeoverOverlay(ownerId, options = {}) {
       if (epoch !== indicatorGenerations[mode]) return;
       return await startOverlay({ ownerId, ownerPid: process.pid, durationMs: 0, action: 'takeover_start' });
     })();
-    started.then((result) => { if (epoch === indicatorGenerations[mode] && result?.ok === false) lease.lastOverlayError = result.error || 'indicator_start_failed'; }).catch((error) => { if(epoch === indicatorGenerations[mode]) lease.lastOverlayError = error.message; });
+    return started.then((result) => { if (epoch === indicatorGenerations[mode] && result?.ok === false) lease.lastOverlayError = result.error || 'indicator_start_failed'; }).catch((error) => { if(epoch === indicatorGenerations[mode]) lease.lastOverlayError = error.message; });
   } catch (error) {
     lease.lastOverlayError = error instanceof Error ? error.message : String(error);
   }
@@ -5425,7 +5425,7 @@ async function takeoverStartArmed(action, ownerId, requested, desktopRequest, op
   // There is no timer to arm: the lease has no time limit and only `takeover_stop`
   // (or the owning process dying) releases it.
   // The takeover is only real once the screen itself carries the effect.
-  startTakeoverOverlay(ownerId, {...options,mouseMode:requested});
+  await startTakeoverOverlay(ownerId, {...options,mouseMode:requested});
   const overlaySnapshot = overlayState({mouseMode:requested});
   return {
     ok: true,

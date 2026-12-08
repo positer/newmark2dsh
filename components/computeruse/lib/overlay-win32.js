@@ -1126,6 +1126,9 @@ export async function stopOverlay(options = {}) {
   const action = String(options.action || 'takeover_overlay_stop');
   const reason = String(options.reason || 'takeover_overlay_stop');
   try {
+    if (options.ownerId !== undefined && overlay.record?.ownerId !== options.ownerId) {
+      return { ok: true, action, stopped: false, reason: 'not_overlay_owner' };
+    }
     overlay.epoch += 1;
     const pending = overlay.record;
     if (!IS_WINDOWS || !pending) {

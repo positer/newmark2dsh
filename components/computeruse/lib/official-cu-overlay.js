@@ -12,7 +12,7 @@ export function installOfficialCuOverlay(ctx, { start = startOverlay, stop = sto
   let disposed = false;
   let started = Promise.resolve();
   const warn = (error) => ctx.logger?.warn?.(`newmark-computeruse: official CU overlay: ${error?.message || error}`);
-  const hide = () => started.then(() => stop({ reason: 'official_cu_finished' })).catch(warn);
+  const hide = () => started.then(() => stop({ reason: 'official_cu_finished', ownerId: OFFICIAL_CU_PROVIDER })).catch(warn);
 
   ctx.on('tools/execute', async (execution, next) => {
     if (disposed || !OFFICIAL_TOOLS.has(execution.name)
@@ -25,6 +25,10 @@ export function installOfficialCuOverlay(ctx, { start = startOverlay, stop = sto
         .then((result) => { if (result?.ok === false) warn(result.error || result.code); }, warn);
     }
     try {
+      // A short discovery call can finish before a cold WinForms launch. Let
+      // the indicator settle first so it accompanies the actual CU operation.
+      await started;
+      execution.signal?.throwIfAborted();
       return await next();
     } finally {
       if (--active === 0 && !disposed) {

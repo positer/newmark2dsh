@@ -469,6 +469,8 @@ async function runLoop(context, newMessages, config, signal) {
   let refusedLastTurn = false;
   let refreshesThisRun = 0;
   let lastAttemptSize = 0;
+  let retryAfterOutputLimit = false;
+  let retriedOutputLimit = false;
   const steer=()=>{const messages=config.pollSteer?.()||[];for(const message of messages){context.messages.push(message);newMessages.push(message);}return messages.length;};
   while (true) {
     throwIfAborted(signal);
@@ -492,7 +494,9 @@ async function runLoop(context, newMessages, config, signal) {
         const size = windowTokens ? measured.tokens : measured.chars;
         const limit = windowTokens ? limitTokens : nearLimitChars;
         const minGrowth = windowTokens ? Math.ceil(windowTokens * 0.05) : 8000;
-        if (size >= limit && (!refreshesThisRun || size >= lastAttemptSize + minGrowth)) {
+        if (retryAfterOutputLimit || (size >= limit && (!refreshesThisRun || size >= lastAttemptSize + minGrowth))) {
+          const outputLimit = retryAfterOutputLimit;
+          retryAfterOutputLimit = false;
           refreshesThisRun += 1;
           lastAttemptSize = size;
           const refreshed = await config.onContextNearLimit({
@@ -501,8 +505,14 @@ async function runLoop(context, newMessages, config, signal) {
             chars: measured.chars,
             tokens: measured.tokens,
             windowTokens,
+            trigger: outputLimit ? 'model_output_limit' : 'loop_context_near_limit',
             signal,
           });
+          throwIfAborted(signal);
+          if (outputLimit && !refreshed?.ok) {
+            await emit(config, { type: 'agent_end', messages: newMessages, stopReason: 'max-tokens' });
+            return { stopReason: 'max-tokens', messages: newMessages };
+          }
           if (refreshed?.ok) {
             if (typeof refreshed.systemPrompt === 'string') context.systemPrompt = refreshed.systemPrompt;
             if (Array.isArray(refreshed.messages) && refreshed.messages.length > 0) {
@@ -536,6 +546,19 @@ async function runLoop(context, newMessages, config, signal) {
         config.onContextBudget?.({ tokens, windowTokens, thresholdTokens: limitTokens });
       }
       newMessages.push(assistant);
+
+      if (assistant.stopReason === 'max-tokens' && typeof config.onContextNearLimit === 'function') {
+        // Output caps can cut reasoning or a tool argument in half. Never dispatch
+        // those calls. Give NewMate one memory-backed retry within its existing limits.
+        await emit(config, { type: 'turn_end', message: assistant, toolResults: [] });
+        if (!retriedOutputLimit && turns < maxSteps && refreshesThisRun < MAX_LOOP_REFRESHES_PER_RUN) {
+          retriedOutputLimit = true;
+          retryAfterOutputLimit = true;
+          continue;
+        }
+        await emit(config, { type: 'agent_end', messages: newMessages, stopReason: 'max-tokens' });
+        return { stopReason: 'max-tokens', messages: newMessages };
+      }
 
       if (assistant.stopReason === 'error' || assistant.stopReason === 'aborted') {
         await emit(config, { type: 'turn_end', message: assistant, toolResults: [] });

@@ -425,6 +425,18 @@ export async function collectAssistant(stream, model, onPartial, options = {}) {
     if (options.signal?.aborted || error?.name === 'AbortError') throw error;
     streamError = error;
   }
+  options.signal?.throwIfAborted();
+  if (streamError === null && !finish) {
+    // A clean transport EOF is not a model finish. In particular, a delta-only
+    // tool call may look like valid JSON while still being a truncated action.
+    const completed = blocks.filter(Boolean).filter(block => block.type === 'tool-call');
+    if (completed.length === 0) {
+      const failure = Object.assign(new Error('Model stream ended without a finish event'), { code: 'STREAM_EOF' });
+      return { role: 'assistant', content: [], usage, stopReason: 'error',
+        diagnostic: failure.message, failureCode: failure.code, model, timestamp: Date.now() };
+    }
+    streamError = new Error('Model stream ended without a finish event');
+  }
 
   const content = assembler ? assembler.blocks() : blocks.filter(Boolean);
   if (content.length === 0 && toolCalls.size > 0) {
@@ -435,11 +447,11 @@ export async function collectAssistant(stream, model, onPartial, options = {}) {
   }
 
   if (streamError !== null) {
-    const calls = content.filter((block) => block?.type === 'tool-call');
+    const calls = blocks.filter((block) => block?.type === 'tool-call');
     if (calls.length === 0) throw streamError;
     return {
       role: 'assistant',
-      content,
+      content: blocks.filter(Boolean),
       usage,
       stopReason: 'tool-calls',
       diagnostic: `the model stream failed after delivering ${calls.length} tool call(s); the turn was kept so the failure reaches the model as a tool result: ${failureText(streamError)}`,

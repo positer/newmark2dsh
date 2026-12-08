@@ -2247,11 +2247,21 @@ function readPageGlobals() {
             return h(NativeDocumentBoundary,{key:file.path+file.version,reveal},h(binding.entry.component,binding.props));
           }
           function NewMateInteractive({html,index}){
-            const frame=React.useRef(null),[height,setHeight]=React.useState(340),[expanded,setExpanded]=React.useState(false),[sourceOpen,setSourceOpen]=React.useState(false),token=React.useRef('newmate-inline-'+Math.random().toString(36).slice(2));
-            React.useEffect(()=>{const resize=e=>{if(expanded||e.source!==frame.current?.contentWindow||e.data?.token!==token.current||e.data?.type!=='newmate-size')return;const n=Number(e.data.height);if(Number.isFinite(n))setHeight(Math.max(160,Math.min(1200,n)));};window.addEventListener('message',resize);return()=>window.removeEventListener('message',resize);},[expanded]);
-            const measure='<script>(()=>{const send=()=>parent.postMessage({type:"newmate-size",token:'+JSON.stringify(token.current)+',height:document.documentElement.scrollHeight},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send();})()</script>';
-            return h('section',{className:'nm-inline-ui','aria-label':'交互回复 '+(index+1)},h('div',{className:'nm-inline-toolbar'},h('span',null,'交互页面'),h('button',{onClick:()=>{setHeight(340);setExpanded(v=>!v);}},expanded?'收起':'展开'),h('button',{onClick:()=>setSourceOpen(v=>!v)},sourceOpen?'隐藏源码':'源码'),h('button',{onClick:()=>navigator.clipboard?.writeText(html)},'复制代码')),
-              h('iframe',{ref:frame,title:'NewMate 交互回复 '+(index+1),sandbox:'allow-scripts',referrerPolicy:'no-referrer',srcDoc:matePreviewDocument(html+measure),style:{height:expanded?'70vh':height,width:'100%',border:0,display:'block',background:'white'}}),sourceOpen&&h('pre',null,html));
+            const [expanded,setExpanded]=React.useState(false),[sourceOpen,setSourceOpen]=React.useState(false);
+            const srcDoc=React.useMemo(()=>expanded?matePreviewDocument(html):null,[expanded,html]);
+            function togglePreview(){
+              if(expanded)setSourceOpen(false);
+              setExpanded(!expanded);
+            }
+            return h('section',{className:'nm-inline-ui','aria-label':'交互回复 '+(index+1)},
+              h('div',{className:'nm-inline-toolbar'},
+                h('span',null,'交互页面'),
+                h('button',{onClick:togglePreview,'aria-expanded':expanded},expanded?'收起':'展开'),
+                h('button',{onClick:()=>setSourceOpen(v=>!v),'aria-expanded':sourceOpen},sourceOpen?'隐藏源码':'源码'),
+                h('button',{onClick:()=>navigator.clipboard?.writeText(html)},'复制代码')),
+              // Removing the frame destroys its browsing context and stops scripts, timers and drawing.
+              expanded&&h('iframe',{title:'NewMate 交互回复 '+(index+1),sandbox:'allow-scripts',referrerPolicy:'no-referrer',srcDoc,style:{height:'70vh',width:'100%',border:0,display:'block',background:'white'}}),
+              sourceOpen&&h('pre',null,html));
           }
           function NewMateReply({message}){
             const [fileError,setFileError]=React.useState('');
