@@ -725,7 +725,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const withOfficialGuidance = (prefix) => (cuaReady?.guidance
           ? `${prefix}\n\n## 官方 DSH Computer Use API 参考（仅用户明确要求操作实体桌面时使用）\n${cuaReady.guidance}`
           : prefix);
-        if (!automatic && !task.localText) setPetExpression('thinking', { durationMs: 60000 });
+        if (!automatic && !task.localText) setPetExpression('thinking', { durationMs: 600000 });
         /**
          * Two times, both local and both labelled: when this run started, and when the user actually
          * sent the message it is answering. A queued or steered turn can be minutes later than the
@@ -781,14 +781,14 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           const type = String(event?.type ?? '');
           if (type === 'tool_execution_start') {
             if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
-              setPetExpression('working', { durationMs: 60000 });
+              setPetExpression('working', { durationMs: 600000 });
             }
           } else if (type === 'tool_execution_end') {
             if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
-              setPetExpression('thinking', { durationMs: 60000 });
+              setPetExpression('thinking', { durationMs: 600000 });
             }
           } else if (type === 'agent_start' || type === 'turn_start') {
-            setPetExpression('thinking', { durationMs: 60000 });
+            setPetExpression('thinking', { durationMs: 600000 });
           }
         };
         let outcome;
@@ -843,9 +843,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           if (!automatic) {
             const snap = live.snapshot();
             const isIdea = snap.toolCalls > 0 || Boolean(snap.thinking?.text);
-            setPetExpression(isIdea ? 'idea' : 'happy', { durationMs: isIdea ? 4500 : 3800 });
+            setPetExpression(isIdea ? 'idea' : 'happy', { durationMs: isIdea ? 8000 : 6500 });
           } else {
-            setPetExpression('happy', { durationMs: 3800 });
+            setPetExpression('happy', { durationMs: 6500 });
           }
         }else if(speculable){store.change(s=>{s.initiative.prepared={text:answer,plain:reply.plain,subject,at:now(),expiresAt:now()+PREPARED_TTL_MS,taskId:task.id,reason:lateGate,...reply.brief?{brief:reply.brief}:{}};s.initiative.lastOutcome='prepared:'+lateGate;s.tasks.find(t=>t.id===task.id).suppressed='prepared:'+lateGate;});}
         else {store.change(s=>{const t=s.tasks.find(t=>t.id===task.id);if(forcedProactive){s.initiative.lastForcedOutcome=suppression;}else if(automatic){s.initiative.lastOutcome=suppression;}if(t){t.suppressed=suppression;if(reply.brief)t.brief=reply.brief;}});if(!automatic)setPetExpression('neutral',{durationMs:0});}
@@ -876,7 +876,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       });
     } catch (error) {
       const paused=automatic&&active.signal.aborted&&!stopped;
-      if (!stopped && !paused && !manualRestart && !userPreempted) setPetExpression('confused', { durationMs: 4500 });
+      if (!stopped && !paused && !manualRestart && !userPreempted) setPetExpression('confused', { durationMs: 7500 });
       else if (paused || stopped || userPreempted) setPetExpression('neutral', { durationMs: 0 });
       /**
        * A refusal before anything was attempted is not the answer to a scheduled item (2026-10-29).
@@ -1248,7 +1248,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     pendingAsk = null;
     current.removeAbort?.();
     current.resolve(result);
-    if (running && !activeAutomatic) setPetExpression('thinking', { durationMs: 60000 });
+    if (running && !activeAutomatic) setPetExpression('thinking', { durationMs: 600000 });
     return current;
   }
   async function ask(args, execution) {

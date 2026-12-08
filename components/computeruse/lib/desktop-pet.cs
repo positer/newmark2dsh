@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -414,8 +415,11 @@ internal sealed class DesktopPet : Form {
     private long lastSettingsPoll;
     private int currentDpi, padding, topPadding, bodyMargin;
     private long appearedAt, previousTick, exitStarted=-1;
-    private string expressionName="neutral", expressionId="";
+    private string expressionName="neutral", expressionId="", lastRemoteExpressionId="";
     private long expressionExpiresUtc=0, expressionStartedAt=0;
+    private string prevExpressionName="neutral";
+    private long prevExpressionFadeStart=0, prevExpressionFadeMs=420;
+    private double prevExpressionElapsed=0;
     private bool viewerOpening, allowClose, trimCanvas;
     private readonly List<Point> outline=new List<Point>();
     private readonly List<double> phases=new List<double>();
@@ -457,7 +461,52 @@ internal sealed class DesktopPet : Form {
         stretchY.Value=1; stretchY.Target=1;
     }
 
-    internal static void RenderExpressionToPng(PetConfig config, string expr, double elapsedSeconds, string outPng) {
+    private static Color WithAlpha(Color c,float factor){
+        int a=(int)Math.Round(c.A*Math.Max(0f,Math.Min(1f,factor)));
+        if(a<0)a=0; if(a>255)a=255;
+        return Color.FromArgb(a,c.R,c.G,c.B);
+    }
+    private static double EaseOutCubic(double u){
+        double t=Math.Max(0.0,Math.Min(1.0,u));
+        double k=1.0-t;
+        return 1.0-k*k*k;
+    }
+    private static double EaseInOutCubic(double u){
+        double t=Math.Max(0.0,Math.Min(1.0,u));
+        return t<0.5?4.0*t*t*t:1.0-Math.Pow(-2.0*t+2.0,3.0)/2.0;
+    }
+    private void TransitionExpression(string nextName,long nextExp,bool forcePop){
+        long nowTime=clock.ElapsedMilliseconds;
+        if(nextName==expressionName){
+            expressionExpiresUtc=nextExp;
+            if(forcePop && nextName!="neutral"){
+                expressionStartedAt=nowTime;
+                if(nextName=="idea"){ stretchX.Velocity-=1.8; stretchY.Velocity+=2.4; }
+                else if(nextName=="happy"){ stretchX.Velocity+=1.8; stretchY.Velocity-=1.6; }
+                else if(nextName=="confused"){ stretchX.Velocity-=1.0; stretchY.Velocity+=1.2; }
+                else if(nextName=="working"){ stretchX.Velocity+=0.9; stretchY.Velocity-=0.7; }
+                else if(nextName=="thinking"){ stretchX.Velocity-=0.6; stretchY.Velocity+=0.7; }
+            }
+            return;
+        }
+        if(expressionName!="neutral"){
+            prevExpressionName=expressionName;
+            prevExpressionElapsed=(nowTime-expressionStartedAt)/1000.0;
+            prevExpressionFadeStart=nowTime;
+            prevExpressionFadeMs=(nextName=="neutral")?420:240;
+        }
+        expressionName=nextName;
+        expressionExpiresUtc=nextExp;
+        expressionStartedAt=nowTime;
+        if(nextName=="idea"){ stretchX.Velocity-=1.8; stretchY.Velocity+=2.4; }
+        else if(nextName=="happy"){ stretchX.Velocity+=1.8; stretchY.Velocity-=1.6; }
+        else if(nextName=="confused"){ stretchX.Velocity-=1.0; stretchY.Velocity+=1.2; }
+        else if(nextName=="working"){ stretchX.Velocity+=0.9; stretchY.Velocity-=0.7; }
+        else if(nextName=="thinking"){ stretchX.Velocity-=0.6; stretchY.Velocity+=0.7; }
+        else if(nextName=="neutral"){ stretchX.Velocity+=0.4; stretchY.Velocity-=0.3; }
+    }
+
+    internal static void RenderExpressionToPng(PetConfig config, string expr, double elapsedSeconds, string outPng, float alpha, bool exiting) {
         string dir=Path.GetDirectoryName(Path.GetFullPath(outPng));
         if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         using (var pet=new DesktopPet(config)) {
@@ -471,7 +520,7 @@ internal sealed class DesktopPet : Form {
                     if (pet.expressionName!="neutral" && pet.body!=null && pet.body.Width>0 && pet.body.Height>0) {
                         float mx=w*pet.bodyMargin/(float)pet.body.Width, my=h*pet.bodyMargin/(float)pet.body.Height;
                         var sr=new RectangleF(sx0+mx,sy0+my,Math.Max(1f,w-2f*mx),Math.Max(1f,h-2f*my));
-                        pet.DrawExpression(g,sr,elapsedSeconds);
+                        pet.DrawExpression(g,sr,pet.expressionName,elapsedSeconds,alpha,exiting,true);
                     }
                     g.Flush(FlushIntention.Sync);
                 }
@@ -651,9 +700,10 @@ internal sealed class DesktopPet : Form {
                 }else{
                     lastClickAt=clickTime;lastClickPoint=clickPoint;
                     if(cu)pendingClick=clickTime+SystemInformation.DoubleClickTime;
-                    else if(expressionName=="neutral"){
-                        expressionName="happy";expressionId="local-tap-"+clickTime;expressionStartedAt=clickTime;expressionExpiresUtc=UtcMillis()+2800;
-                        stretchX.Velocity+=1.8;stretchY.Velocity-=1.8;Render();
+                    else if(expressionName=="neutral" || expressionName=="happy"){
+                        expressionId="local-tap-"+clickTime;
+                        TransitionExpression("happy",UtcMillis()+5500,true);
+                        Render();
                     }
                 }
             }
@@ -701,17 +751,13 @@ internal sealed class DesktopPet : Form {
                     string nextId=expr.ContainsKey("id")?Convert.ToString(expr["id"]):"";
                     long nextExp=expr.ContainsKey("expiresAt")?Convert.ToInt64(expr["expiresAt"]):0;
                     if(nextName!="thinking"&&nextName!="idea"&&nextName!="happy"&&nextName!="confused"&&nextName!="working") nextName="neutral";
-                    if(nextId!=expressionId){
+                    if(nextId!=lastRemoteExpressionId){
+                        lastRemoteExpressionId=nextId;
                         expressionId=nextId;
                         if(nextExp>0 && UtcMillis()>=nextExp){ nextName="neutral"; nextExp=0; }
-                        bool changed=expressionName!=nextName || nextName!="neutral";
-                        expressionName=nextName;
-                        expressionExpiresUtc=nextExp;
-                        expressionStartedAt=clock.ElapsedMilliseconds;
-                        if(nextName=="idea"){ stretchX.Velocity-=2.2; stretchY.Velocity+=2.8; }
-                        else if(nextName=="happy"){ stretchX.Velocity+=2.0; stretchY.Velocity-=2.0; }
-                        else if(nextName=="confused"){ stretchX.Velocity-=1.2; stretchY.Velocity+=1.4; }
-                        if(changed) Render();
+                        bool shouldPop=nextName=="idea" || nextName=="happy" || nextName=="confused";
+                        TransitionExpression(nextName,nextExp,shouldPop);
+                        Render();
                     }
                 }
             }
@@ -845,13 +891,16 @@ internal sealed class DesktopPet : Form {
             trimCanvas=false; KeepVisible(); Render();
         }
         if (expressionName!="neutral" && expressionExpiresUtc>0 && UtcMillis()>=expressionExpiresUtc) {
-            expressionName="neutral"; expressionExpiresUtc=0; Render();
+            TransitionExpression("neutral",0,false); Render();
+        }
+        if (prevExpressionName!="neutral" && nowTime-prevExpressionFadeStart>=prevExpressionFadeMs) {
+            prevExpressionName="neutral";
         }
         if (viewer!=null) {
             if (viewer.Ready && viewer.Primed && reveal.Moving) { reveal.Step(dt,22,1); viewer.SetProgress(reveal.Value); }
             if (!viewerOpening && !reveal.Moving) FinishCollapse();
         }
-        bool exprActive=expressionName!="neutral";
+        bool exprActive=expressionName!="neutral" || prevExpressionName!="neutral";
         bool moving=stretchX.Moving || stretchY.Moving || (viewer!=null && reveal.Moving) || exitStarted>=0;
         if (moving || (cu&&!anyExpanded) || exprActive) Render();
         if (exitStarted>=0 && nowTime-exitStarted>=650 && viewer==null) { allowClose=true; Close(); return; }
@@ -902,10 +951,21 @@ internal sealed class DesktopPet : Form {
         g.Clear(Color.Transparent);
         float sx0=(Width-w)/2f, sy0=(float)(Height-padding)-h;
         g.DrawImage(painted,new RectangleF(sx0,sy0,w,h));
-        if(expressionName!="neutral" && body!=null && body.Width>0 && body.Height>0){
+        if((expressionName!="neutral" || prevExpressionName!="neutral") && body!=null && body.Width>0 && body.Height>0){
             float mx=w*bodyMargin/(float)body.Width, my=h*bodyMargin/(float)body.Height;
             var sr=new RectangleF(sx0+mx,sy0+my,Math.Max(1f,w-2f*mx),Math.Max(1f,h-2f*my));
-            DrawExpression(g,sr,(clock.ElapsedMilliseconds-expressionStartedAt)/1000.0);
+            long nowTime=clock.ElapsedMilliseconds;
+            if(prevExpressionName!="neutral"){
+                double fadeT=Math.Min(1.0,Math.Max(0.0,(nowTime-prevExpressionFadeStart)/(double)prevExpressionFadeMs));
+                float outAlpha=(float)(1.0-EaseInOutCubic(fadeT));
+                bool drawPrevFace=(expressionName=="neutral") || (fadeT<0.45);
+                if(outAlpha>0.01f){
+                    DrawExpression(g,sr,prevExpressionName,prevExpressionElapsed+(nowTime-prevExpressionFadeStart)/1000.0,outAlpha,true,drawPrevFace);
+                }
+            }
+            if(expressionName!="neutral"){
+                DrawExpression(g,sr,expressionName,(nowTime-expressionStartedAt)/1000.0,1.0f,false,true);
+            }
         }
         g.Flush(FlushIntention.Sync);
     }
@@ -933,19 +993,28 @@ internal sealed class DesktopPet : Form {
             if(penW>0f)g.DrawPolygon(p,pts);
         }
     }
-    private void DrawExpression(Graphics g,RectangleF sr,double t){
+    private void DrawExpression(Graphics g,RectangleF sr,string exprName,double t,float alpha,bool exiting,bool drawFace){
         var prevSmooth=g.SmoothingMode;
         g.SmoothingMode=SmoothingMode.AntiAlias;
         try{
-            var cream=Color.FromArgb(255,253,252,248);
-            var faceFill=Color.FromArgb(255,252,249,245);
-            var ink=Color.FromArgb(255,30,32,39);
-            var blush=Color.FromArgb(145,255,142,148);
-            var gold=Color.FromArgb(255,255,216,64);
-            var goldLight=Color.FromArgb(255,255,248,196);
-            var goldRay=Color.FromArgb(255,246,176,28);
-            var blue=Color.FromArgb(255,74,132,244);
-            var coral=Color.FromArgb(255,255,126,148);
+            float baseAlpha=Math.Max(0f,Math.Min(1f,alpha));
+            if(baseAlpha<=0.01f)return;
+            float faceAlpha=exiting ? baseAlpha : (float)EaseOutCubic(t/0.24)*baseAlpha;
+            float badgeAlpha=exiting ? baseAlpha : (float)EaseOutCubic(t/0.24)*baseAlpha;
+            var cream=WithAlpha(Color.FromArgb(255,253,252,248),badgeAlpha);
+            var eyeCream=WithAlpha(Color.FromArgb(255,253,252,248),faceAlpha);
+            var faceFill=WithAlpha(Color.FromArgb(255,252,249,245),faceAlpha);
+            var faceInk=WithAlpha(Color.FromArgb(255,30,32,39),faceAlpha);
+            var ink=WithAlpha(Color.FromArgb(255,30,32,39),badgeAlpha);
+            var blush=WithAlpha(Color.FromArgb(145,255,142,148),faceAlpha);
+            var gold=WithAlpha(Color.FromArgb(255,255,216,64),badgeAlpha);
+            var goldLight=WithAlpha(Color.FromArgb(255,255,248,196),badgeAlpha);
+            var goldRay=WithAlpha(Color.FromArgb(255,246,176,28),badgeAlpha);
+            var blue=WithAlpha(Color.FromArgb(255,74,132,244),badgeAlpha);
+            var coral=WithAlpha(Color.FromArgb(255,255,126,148),badgeAlpha);
+            var boltColor=WithAlpha(Color.FromArgb(255,255,186,42),badgeAlpha);
+            var filamentColor=WithAlpha(Color.FromArgb(220,164,96,12),badgeAlpha);
+            var capMetal=WithAlpha(Color.FromArgb(255,212,218,228),badgeAlpha);
 
             float strokeW=Math.Max(1.6f,sr.Width*0.036f);
             var lEye=new RectangleF(sr.X+sr.Width*0.1421f,sr.Y+sr.Height*0.4000f,sr.Width*0.1632f,sr.Height*0.3521f);
@@ -953,28 +1022,38 @@ internal sealed class DesktopPet : Form {
             var lCover=new RectangleF(sr.X+sr.Width*0.125f,sr.Y+sr.Height*0.378f,sr.Width*0.195f,sr.Height*0.398f);
             var rCover=new RectangleF(sr.X+sr.Width*0.453f,sr.Y+sr.Height*0.378f,sr.Width*0.204f,sr.Height*0.408f);
 
-            double popT=Math.Min(1.0,Math.Max(0.0,t/0.22));
-            double popU=popT-1.0;
-            float popScale=(float)Math.Max(0.15,1.0+2.1*popU*popU*popU+1.1*popU*popU);
-            float bob=(float)(Math.Sin(t*3.2)*topPadding*0.04);
+            float popScale;
+            float verticalOffset;
+            if(exiting){
+                popScale=0.80f+0.20f*baseAlpha;
+                verticalOffset=-(1.0f-baseAlpha)*topPadding*0.08f;
+            }else{
+                double popT=Math.Min(1.0,Math.Max(0.0,t/0.38));
+                double popU=popT-1.0;
+                popScale=(float)Math.Max(0.35,1.0+1.70*popU*popU*popU+0.70*popU*popU);
+                verticalOffset=(float)((1.0-EaseOutCubic(t/0.34))*topPadding*0.14);
+            }
+            float bob=(float)(Math.Sin(t*2.6)*topPadding*0.04);
             float bx=sr.X+sr.Width*0.39f;
-            float by=sr.Y-topPadding*0.48f+bob;
+            float by=sr.Y-topPadding*0.48f+bob+verticalOffset;
             float uSize=Math.Max(10f,topPadding*0.64f)*popScale;
 
-            if(expressionName=="thinking"){
-                using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(cream))using(var inkBrush=new SolidBrush(ink)){
-                    g.FillRectangle(faceBrush,lCover);
-                    g.FillRectangle(faceBrush,rCover);
-                    float dx=sr.Width*0.022f, dy=-sr.Height*0.042f;
-                    var le=new RectangleF(lEye.X+dx+lEye.Width*0.08f,lEye.Y+dy+lEye.Height*0.09f,lEye.Width*0.84f,lEye.Height*0.82f);
-                    var re=new RectangleF(rEye.X+dx+rEye.Width*0.08f,rEye.Y+dy+rEye.Height*0.09f,rEye.Width*0.84f,rEye.Height*0.82f);
-                    g.FillEllipse(inkBrush,le);
-                    g.FillEllipse(inkBrush,re);
-                    g.FillEllipse(creamBrush,le.X+le.Width*0.50f,le.Y+le.Height*0.12f,le.Width*0.33f,le.Height*0.31f);
-                    g.FillEllipse(creamBrush,re.X+re.Width*0.50f,re.Y+re.Height*0.12f,re.Width*0.33f,re.Height*0.31f);
+            if(exprName=="thinking"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(eyeCream))using(var inkBrush=new SolidBrush(faceInk)){
+                        g.FillRectangle(faceBrush,lCover);
+                        g.FillRectangle(faceBrush,rCover);
+                        float dx=sr.Width*0.022f, dy=-sr.Height*0.042f;
+                        var le=new RectangleF(lEye.X+dx+lEye.Width*0.08f,lEye.Y+dy+lEye.Height*0.09f,lEye.Width*0.84f,lEye.Height*0.82f);
+                        var re=new RectangleF(rEye.X+dx+rEye.Width*0.08f,rEye.Y+dy+rEye.Height*0.09f,rEye.Width*0.84f,rEye.Height*0.82f);
+                        g.FillEllipse(inkBrush,le);
+                        g.FillEllipse(inkBrush,re);
+                        g.FillEllipse(creamBrush,le.X+le.Width*0.50f,le.Y+le.Height*0.12f,le.Width*0.33f,le.Height*0.31f);
+                        g.FillEllipse(creamBrush,re.X+re.Width*0.50f,re.Y+re.Height*0.12f,re.Width*0.33f,re.Height*0.31f);
+                    }
                 }
                 float pw=uSize*1.62f, ph=uSize*0.76f;
-                var pill=new RectangleF(bx-pw*0.5f,sr.Y-topPadding*0.86f+bob,pw,ph);
+                var pill=new RectangleF(bx-pw*0.5f,sr.Y-topPadding*0.86f+bob+verticalOffset,pw,ph);
                 using(var creamBrush=new SolidBrush(cream))using(var inkBrush=new SolidBrush(ink))using(var pen=new Pen(ink,Math.Max(1.4f,strokeW*0.76f)))using(var path=RoundedRectPath(pill,ph*0.46f)){
                     float d1=uSize*0.17f, d2=uSize*0.105f;
                     var dot1=new RectangleF(bx-d1*0.65f,pill.Bottom+uSize*0.06f,d1,d1);
@@ -985,22 +1064,24 @@ internal sealed class DesktopPet : Form {
                     float dotR=Math.Max(1.6f,ph*0.115f);
                     for(int i=0;i<3;i++){
                         float cx=pill.X+pw*(0.28f+i*0.22f);
-                        float jump=(float)(Math.Max(0.0,Math.Sin(t*5.4-i*0.95))*ph*0.13);
+                        float jump=(float)(Math.Max(0.0,Math.Sin(t*4.2-i*0.95))*ph*0.13);
                         float cy=pill.Y+ph*0.52f-jump;
                         g.FillEllipse(inkBrush,cx-dotR,cy-dotR,dotR*2f,dotR*2f);
                     }
                 }
-            } else if(expressionName=="idea"){
-                using(var blushBrush=new SolidBrush(blush)){
-                    g.FillEllipse(blushBrush,lEye.X-sr.Width*0.02f,lEye.Bottom+sr.Height*0.01f,lEye.Width*0.85f,sr.Height*0.085f);
-                    g.FillEllipse(blushBrush,rEye.X+rEye.Width*0.15f,rEye.Bottom+sr.Height*0.01f,rEye.Width*0.85f,sr.Height*0.085f);
+            } else if(exprName=="idea"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var blushBrush=new SolidBrush(blush)){
+                        g.FillEllipse(blushBrush,lEye.X-sr.Width*0.02f,lEye.Bottom+sr.Height*0.01f,lEye.Width*0.85f,sr.Height*0.085f);
+                        g.FillEllipse(blushBrush,rEye.X+rEye.Width*0.15f,rEye.Bottom+sr.Height*0.01f,rEye.Width*0.85f,sr.Height*0.085f);
+                    }
+                    DrawSparkle(g,lEye.X+lEye.Width*0.63f,lEye.Y+lEye.Height*0.27f,lEye.Width*0.25f,eyeCream,eyeCream,0f);
+                    DrawSparkle(g,rEye.X+rEye.Width*0.63f,rEye.Y+rEye.Height*0.27f,rEye.Width*0.25f,eyeCream,eyeCream,0f);
                 }
-                DrawSparkle(g,lEye.X+lEye.Width*0.63f,lEye.Y+lEye.Height*0.27f,lEye.Width*0.25f,cream,cream,0f);
-                DrawSparkle(g,rEye.X+rEye.Width*0.63f,rEye.Y+rEye.Height*0.27f,rEye.Width*0.25f,cream,cream,0f);
 
                 float bulbR=uSize*0.38f;
                 float cy=by-uSize*0.06f;
-                float pulse=(float)(0.88+0.12*Math.Sin(t*5.4));
+                float pulse=(float)(0.88+0.12*Math.Sin(t*4.4));
                 float rayW=Math.Max(1.8f,strokeW*0.68f);
                 using(var rayOutline=new Pen(ink,rayW+Math.Max(1.4f,strokeW*0.42f)){StartCap=LineCap.Round,EndCap=LineCap.Round})
                 using(var rayPen=new Pen(goldRay,rayW){StartCap=LineCap.Round,EndCap=LineCap.Round}){
@@ -1023,7 +1104,7 @@ internal sealed class DesktopPet : Form {
                     bulbPath.CloseFigure();
                     using(var glowBrush=new SolidBrush(gold))using(var shineBrush=new SolidBrush(goldLight))
                     using(var inkPen=new Pen(ink,Math.Max(1.5f,strokeW*0.78f)){LineJoin=LineJoin.Round})
-                    using(var filPen=new Pen(Color.FromArgb(220,164,96,12),Math.Max(1.2f,strokeW*0.44f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                    using(var filPen=new Pen(filamentColor,Math.Max(1.2f,strokeW*0.44f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
                         g.FillPath(glowBrush,bulbPath);
                         g.FillEllipse(shineBrush,bx-bulbR*0.66f,cy-bulbR*0.68f,bulbR*0.72f,bulbR*0.52f);
                         g.DrawArc(filPen,bx-bulbR*0.28f,cy-bulbR*0.18f,bulbR*0.56f,bulbR*0.60f,200f,140f);
@@ -1033,54 +1114,58 @@ internal sealed class DesktopPet : Form {
                     }
                     var baseRect=new RectangleF(bx-neckHalf*0.94f,neckBotY-1f,neckHalf*1.88f,bulbR*0.42f);
                     using(var basePath=RoundedRectPath(baseRect,bulbR*0.15f))
-                    using(var baseBrush=new SolidBrush(Color.FromArgb(255,212,218,228)))
+                    using(var baseBrush=new SolidBrush(capMetal))
                     using(var inkPen=new Pen(ink,Math.Max(1.4f,strokeW*0.74f))){
                         g.FillPath(baseBrush,basePath);
                         g.DrawPath(inkPen,basePath);
                         g.DrawLine(inkPen,baseRect.X+2f,baseRect.Y+baseRect.Height*0.52f,baseRect.Right-2f,baseRect.Y+baseRect.Height*0.52f);
                     }
                 }
-            } else if(expressionName=="happy"){
-                using(var faceBrush=new SolidBrush(faceFill))using(var blushBrush=new SolidBrush(blush))
-                using(var eyePen=new Pen(ink,Math.Max(2.2f,strokeW*1.12f)){StartCap=LineCap.Round,EndCap=LineCap.Round})
-                using(var mouthPen=new Pen(ink,Math.Max(1.5f,strokeW*0.76f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
-                    g.FillRectangle(faceBrush,lCover);
-                    g.FillRectangle(faceBrush,rCover);
-                    float ly=lEye.Y+lEye.Height*0.50f, ry=rEye.Y+rEye.Height*0.50f;
-                    float lLift=lEye.Height*0.36f, rLift=rEye.Height*0.36f;
-                    g.DrawBezier(eyePen,lEye.X+lEye.Width*0.02f,ly+lLift*0.30f,lEye.X+lEye.Width*0.28f,ly-lLift,lEye.X+lEye.Width*0.72f,ly-lLift,lEye.Right-lEye.Width*0.02f,ly+lLift*0.30f);
-                    g.DrawBezier(eyePen,rEye.X+rEye.Width*0.02f,ry+rLift*0.30f,rEye.X+rEye.Width*0.28f,ry-rLift,rEye.X+rEye.Width*0.72f,ry-rLift,rEye.Right-rEye.Width*0.02f,ry+rLift*0.30f);
-                    g.FillEllipse(blushBrush,lEye.X-sr.Width*0.025f,lEye.Bottom-sr.Height*0.08f,lEye.Width*0.92f,sr.Height*0.095f);
-                    g.FillEllipse(blushBrush,rEye.X+rEye.Width*0.10f,rEye.Bottom-sr.Height*0.08f,rEye.Width*0.92f,sr.Height*0.095f);
-                    float mx=sr.X+sr.Width*0.388f, my=sr.Y+sr.Height*0.675f, mw=sr.Width*0.092f, mh=sr.Height*0.075f;
-                    g.DrawBezier(mouthPen,mx-mw*0.5f,my,mx-mw*0.22f,my+mh,mx+mw*0.22f,my+mh,mx+mw*0.5f,my);
+            } else if(exprName=="happy"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var faceBrush=new SolidBrush(faceFill))using(var blushBrush=new SolidBrush(blush))
+                    using(var eyePen=new Pen(faceInk,Math.Max(2.2f,strokeW*1.12f)){StartCap=LineCap.Round,EndCap=LineCap.Round})
+                    using(var mouthPen=new Pen(faceInk,Math.Max(1.5f,strokeW*0.76f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                        g.FillRectangle(faceBrush,lCover);
+                        g.FillRectangle(faceBrush,rCover);
+                        float ly=lEye.Y+lEye.Height*0.50f, ry=rEye.Y+rEye.Height*0.50f;
+                        float lLift=lEye.Height*0.36f, rLift=rEye.Height*0.36f;
+                        g.DrawBezier(eyePen,lEye.X+lEye.Width*0.02f,ly+lLift*0.30f,lEye.X+lEye.Width*0.28f,ly-lLift,lEye.X+lEye.Width*0.72f,ly-lLift,lEye.Right-lEye.Width*0.02f,ly+lLift*0.30f);
+                        g.DrawBezier(eyePen,rEye.X+rEye.Width*0.02f,ry+rLift*0.30f,rEye.X+rEye.Width*0.28f,ry-rLift,rEye.X+rEye.Width*0.72f,ry-rLift,rEye.Right-rEye.Width*0.02f,ry+rLift*0.30f);
+                        g.FillEllipse(blushBrush,lEye.X-sr.Width*0.025f,lEye.Bottom-sr.Height*0.08f,lEye.Width*0.92f,sr.Height*0.095f);
+                        g.FillEllipse(blushBrush,rEye.X+rEye.Width*0.10f,rEye.Bottom-sr.Height*0.08f,rEye.Width*0.92f,sr.Height*0.095f);
+                        float mx=sr.X+sr.Width*0.388f, my=sr.Y+sr.Height*0.675f, mw=sr.Width*0.092f, mh=sr.Height*0.075f;
+                        g.DrawBezier(mouthPen,mx-mw*0.5f,my,mx-mw*0.22f,my+mh,mx+mw*0.22f,my+mh,mx+mw*0.5f,my);
+                    }
                 }
-                float p1=(float)(0.86+0.18*Math.Sin(t*5.0));
-                float p2=(float)(0.86+0.18*Math.Sin(t*5.0+1.7));
-                float p3=(float)(0.86+0.18*Math.Sin(t*5.0+3.2));
+                float p1=(float)(0.86+0.16*Math.Sin(t*4.4));
+                float p2=(float)(0.86+0.16*Math.Sin(t*4.4+1.7));
+                float p3=(float)(0.86+0.16*Math.Sin(t*4.4+3.2));
                 DrawSparkle(g,bx-uSize*0.04f,by+uSize*0.04f,uSize*0.34f*p1,gold,ink,Math.Max(1.2f,strokeW*0.48f));
                 DrawSparkle(g,bx-uSize*0.56f,by+uSize*0.20f,uSize*0.20f*p2,coral,ink,Math.Max(1.0f,strokeW*0.42f));
                 DrawSparkle(g,bx+uSize*0.48f,by-uSize*0.10f,uSize*0.22f*p3,goldLight,ink,Math.Max(1.0f,strokeW*0.42f));
-            } else if(expressionName=="confused"){
-                using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(cream))using(var inkBrush=new SolidBrush(ink))
-                using(var browPen=new Pen(ink,Math.Max(1.6f,strokeW*0.80f)){StartCap=LineCap.Round,EndCap=LineCap.Round})
-                using(var mouthPen=new Pen(ink,Math.Max(1.4f,strokeW*0.72f))){
-                    g.FillRectangle(faceBrush,lCover);
-                    g.FillRectangle(faceBrush,rCover);
-                    var le=new RectangleF(lEye.X-lEye.Width*0.03f,lEye.Y-lEye.Height*0.02f,lEye.Width*1.04f,lEye.Height*1.02f);
-                    var re=new RectangleF(rEye.X+rEye.Width*0.08f,rEye.Y+rEye.Height*0.18f,rEye.Width*0.88f,rEye.Height*0.66f);
-                    g.FillEllipse(inkBrush,le);
-                    g.FillEllipse(inkBrush,re);
-                    g.FillEllipse(creamBrush,le.X+le.Width*0.52f,le.Y+le.Height*0.14f,le.Width*0.32f,le.Height*0.30f);
-                    g.FillEllipse(creamBrush,re.X+re.Width*0.50f,re.Y+re.Height*0.14f,re.Width*0.32f,re.Height*0.32f);
-                    g.DrawLine(browPen,re.X,re.Y-sr.Height*0.055f,re.Right,re.Y-sr.Height*0.015f);
-                    float mx=sr.X+sr.Width*0.392f, my=sr.Y+sr.Height*0.715f, mr=Math.Max(2.0f,sr.Width*0.024f);
-                    g.DrawEllipse(mouthPen,mx-mr,my-mr,mr*2f,mr*2.15f);
+            } else if(exprName=="confused"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(eyeCream))using(var inkBrush=new SolidBrush(faceInk))
+                    using(var browPen=new Pen(faceInk,Math.Max(1.6f,strokeW*0.80f)){StartCap=LineCap.Round,EndCap=LineCap.Round})
+                    using(var mouthPen=new Pen(faceInk,Math.Max(1.4f,strokeW*0.72f))){
+                        g.FillRectangle(faceBrush,lCover);
+                        g.FillRectangle(faceBrush,rCover);
+                        var le=new RectangleF(lEye.X-lEye.Width*0.03f,lEye.Y-lEye.Height*0.02f,lEye.Width*1.04f,lEye.Height*1.02f);
+                        var re=new RectangleF(rEye.X+rEye.Width*0.08f,rEye.Y+rEye.Height*0.18f,rEye.Width*0.88f,rEye.Height*0.66f);
+                        g.FillEllipse(inkBrush,le);
+                        g.FillEllipse(inkBrush,re);
+                        g.FillEllipse(creamBrush,le.X+le.Width*0.52f,le.Y+le.Height*0.14f,le.Width*0.32f,le.Height*0.30f);
+                        g.FillEllipse(creamBrush,re.X+re.Width*0.50f,re.Y+re.Height*0.14f,re.Width*0.32f,re.Height*0.32f);
+                        g.DrawLine(browPen,re.X,re.Y-sr.Height*0.055f,re.Right,re.Y-sr.Height*0.015f);
+                        float mx=sr.X+sr.Width*0.392f, my=sr.Y+sr.Height*0.715f, mr=Math.Max(2.0f,sr.Width*0.024f);
+                        g.DrawEllipse(mouthPen,mx-mr,my-mr,mr*2f,mr*2.15f);
+                    }
                 }
                 var state=g.Save();
                 try{
                     g.TranslateTransform(bx,by);
-                    g.RotateTransform((float)(Math.Sin(t*3.8)*7.0));
+                    g.RotateTransform((float)(Math.Sin(t*2.8)*6.5));
                     float badgeR=uSize*0.49f;
                     var badge=new RectangleF(-badgeR,-badgeR,badgeR*2f,badgeR*2f);
                     using(var creamBrush=new SolidBrush(cream))using(var inkPen=new Pen(ink,Math.Max(1.5f,strokeW*0.76f))){
@@ -1102,26 +1187,28 @@ internal sealed class DesktopPet : Form {
                         g.FillEllipse(blueBrush,-dotR,dotY-dotR,dotR*2f,dotR*2f);
                     }
                 }finally{g.Restore(state);}
-            } else if(expressionName=="working"){
-                using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(cream))using(var inkBrush=new SolidBrush(ink))
-                using(var browPen=new Pen(ink,Math.Max(1.6f,strokeW*0.78f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
-                    g.FillRectangle(faceBrush,lCover);
-                    g.FillRectangle(faceBrush,rCover);
-                    var le=new RectangleF(lEye.X,lEye.Y+lEye.Height*0.14f,lEye.Width,lEye.Height*0.84f);
-                    var re=new RectangleF(rEye.X,rEye.Y+rEye.Height*0.14f,rEye.Width,rEye.Height*0.84f);
-                    g.FillEllipse(inkBrush,le);
-                    g.FillEllipse(inkBrush,re);
-                    g.FillRectangle(faceBrush,le.X-2f,le.Y-2f,le.Width+4f,le.Height*0.24f);
-                    g.FillRectangle(faceBrush,re.X-2f,re.Y-2f,re.Width+4f,re.Height*0.24f);
-                    g.FillEllipse(creamBrush,le.X+le.Width*0.54f,le.Y+le.Height*0.30f,le.Width*0.30f,le.Height*0.26f);
-                    g.FillEllipse(creamBrush,re.X+re.Width*0.54f,re.Y+re.Height*0.30f,re.Width*0.30f,re.Height*0.26f);
-                    g.DrawLine(browPen,le.X-le.Width*0.04f,le.Y-sr.Height*0.015f,le.Right+le.Width*0.02f,le.Y+sr.Height*0.045f);
-                    g.DrawLine(browPen,re.X-re.Width*0.02f,re.Y+sr.Height*0.045f,re.Right+re.Width*0.04f,re.Y-sr.Height*0.015f);
+            } else if(exprName=="working"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(eyeCream))using(var inkBrush=new SolidBrush(faceInk))
+                    using(var browPen=new Pen(faceInk,Math.Max(1.6f,strokeW*0.78f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                        g.FillRectangle(faceBrush,lCover);
+                        g.FillRectangle(faceBrush,rCover);
+                        var le=new RectangleF(lEye.X,lEye.Y+lEye.Height*0.14f,lEye.Width,lEye.Height*0.84f);
+                        var re=new RectangleF(rEye.X,rEye.Y+rEye.Height*0.14f,rEye.Width,rEye.Height*0.84f);
+                        g.FillEllipse(inkBrush,le);
+                        g.FillEllipse(inkBrush,re);
+                        g.FillRectangle(faceBrush,le.X-2f,le.Y-2f,le.Width+4f,le.Height*0.24f);
+                        g.FillRectangle(faceBrush,re.X-2f,re.Y-2f,re.Width+4f,re.Height*0.24f);
+                        g.FillEllipse(creamBrush,le.X+le.Width*0.54f,le.Y+le.Height*0.30f,le.Width*0.30f,le.Height*0.26f);
+                        g.FillEllipse(creamBrush,re.X+re.Width*0.54f,re.Y+re.Height*0.30f,re.Width*0.30f,re.Height*0.26f);
+                        g.DrawLine(browPen,le.X-le.Width*0.04f,le.Y-sr.Height*0.015f,le.Right+le.Width*0.02f,le.Y+sr.Height*0.045f);
+                        g.DrawLine(browPen,re.X-re.Width*0.02f,re.Y+sr.Height*0.045f,re.Right+re.Width*0.04f,re.Y-sr.Height*0.015f);
+                    }
                 }
-                float badgeR=uSize*0.47f*(float)(0.96+0.05*Math.Sin(t*6.0));
+                float badgeR=uSize*0.47f*(float)(0.96+0.05*Math.Sin(t*4.8));
                 var badge=new RectangleF(bx-badgeR,by-badgeR,badgeR*2f,badgeR*2f);
                 using(var creamBrush=new SolidBrush(cream))using(var inkPen=new Pen(ink,Math.Max(1.5f,strokeW*0.76f))
-                {LineJoin=LineJoin.Round})using(var boltBrush=new SolidBrush(Color.FromArgb(255,255,186,42)))
+                {LineJoin=LineJoin.Round})using(var boltBrush=new SolidBrush(boltColor))
                 using(var boltPen=new Pen(ink,Math.Max(1.2f,strokeW*0.54f)){LineJoin=LineJoin.Round}){
                     g.FillEllipse(creamBrush,badge);
                     g.DrawEllipse(inkPen,badge);
@@ -1187,10 +1274,13 @@ internal static class DesktopPetProgram {
         string errorPath=null;
         try {
             PetNative.SetProcessDpiAwarenessContext(new IntPtr(-4));
-            if (args.Length==4 && args[0]=="--render-expression") {
+            if (args.Length>=4 && args.Length<=6 && args[0]=="--render-expression") {
                 PetConfig renderConfig=PetFiles.Json.Deserialize<PetConfig>(File.ReadAllText(args[1]));
                 errorPath=Path.Combine(renderConfig.directory,"render-error.json");
-                DesktopPet.RenderExpressionToPng(renderConfig,args[2],0.35,args[3]);
+                double elapsedSec=args.Length>=5 ? double.Parse(args[4],CultureInfo.InvariantCulture) : 0.55;
+                float exitAlpha=args.Length==6 ? (float)double.Parse(args[5],CultureInfo.InvariantCulture) : 1.0f;
+                bool isExiting=args.Length==6;
+                DesktopPet.RenderExpressionToPng(renderConfig,args[2],elapsedSec,args[3],exitAlpha,isExiting);
                 return 0;
             }
             bool capture=args.Length>0 && args[0]=="--capture";
