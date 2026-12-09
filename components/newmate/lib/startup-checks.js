@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { executeOne, readToolSchemas } from '../../../lib/tool-batch.js';
 import { summariseChanges } from './change-digest.js';
 import { isDesktopTool } from './desktop-tools.js';
+import { FAMILY_CONFIG_LIMIT, syncToolFamilyConfig } from './tool-family-config.js';
 
 /**
  * STARTUP MANDATORY CHECK TOOL-RESULT FAMILY.
@@ -24,14 +25,41 @@ import { isDesktopTool } from './desktop-tools.js';
 export const STARTUP_CHECK_FAMILY_VERSION = 1;
 export const STARTUP_CHECK_MAX_CHARS = 6000;
 export const STARTUP_CHECK_SUMMARY_MAX_CHARS = 2000;
-const CONFIG_LIMIT = 64 * 1024;
+const PRETOKEN_CONFIG = 'newmate-pretoken.json';
+const WORKSPACE_CHECK_ID = 'trusted_workspace_changes';
+const WORKSPACE_CHECK_TOOL = 'workspace_file_changes';
+const DEFAULT_PRETOKEN_PLAN = { checks: [{ id: WORKSPACE_CHECK_ID, tool: WORKSPACE_CHECK_TOOL, arguments: {} }] };
 const NESTED_DISPATCH_TOOLS = new Set(['agent_api_send', 'agent_api_tool', 'newmate_chat', 'newmate_task', 'newmate_message', 'run_code']);
 
+function validatePretokenPlan({ checks, enabled }) {
+  if ((enabled !== undefined && typeof enabled !== 'boolean') || !Array.isArray(checks) || checks.length > 12) {
+    throw Error('enabled 须为布尔值，checks 须为最多 12 项的数组');
+  }
+  const ids = new Set();
+  for (const entry of checks) {
+    const { id, tool, arguments: args, enabled: active } = entry;
+    if (typeof id !== 'string' || !/^[\w.-]{1,64}$/.test(id) || ids.has(id)
+      || typeof tool !== 'string' || !/^[\w.-]{1,100}$/.test(tool)
+      || !args || typeof args !== 'object' || Array.isArray(args)
+      || (active !== undefined && typeof active !== 'boolean')) {
+      throw Error('每项须有唯一 id、tool 和 arguments 对象，enabled 须为布尔值');
+    }
+    ids.add(id);
+  }
+}
+
+export function syncPretokenConfig(root, logger) {
+  syncToolFamilyConfig(path.join(root, 'config', PRETOKEN_CONFIG), {
+    defaults: DEFAULT_PRETOKEN_PLAN, list: 'checks', identity: 'id',
+    legacy: [WORKSPACE_CHECK_ID], validate: validatePretokenPlan, logger,
+  });
+}
+
 export function readPretokenPlan(root) {
-  const file = path.join(root, 'config', 'newmate-pretoken.json');
+  const file = path.join(root, 'config', PRETOKEN_CONFIG);
   let raw;
   try {
-    if (fs.statSync(file).size > CONFIG_LIMIT) throw Error('配置文件须小于 64 KiB');
+    if (fs.statSync(file).size > FAMILY_CONFIG_LIMIT) throw Error('配置文件须小于 64 KiB');
     raw = fs.readFileSync(file, 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT') return { key: 'default', entries: null };
@@ -39,19 +67,11 @@ export function readPretokenPlan(root) {
   }
   const key = createHash('sha256').update(raw).digest('hex');
   try {
-    const { checks } = JSON.parse(raw.replace(/^\uFEFF/, ''));
-    if (!Array.isArray(checks) || checks.length > 12) throw Error('checks 须为最多 12 项的数组');
-    const ids = new Set();
-    const entries = checks.map((entry) => {
-      const { id, tool, arguments: args } = entry;
-      if (typeof id !== 'string' || !/^[\w.-]{1,64}$/.test(id) || ids.has(id)
-        || typeof tool !== 'string' || !/^[\w.-]{1,100}$/.test(tool)
-        || !args || typeof args !== 'object' || Array.isArray(args)) {
-        throw Error('每项须有唯一 id、tool 和 arguments 对象');
-      }
-      ids.add(id);
-      return { id, tool, args };
-    });
+    const plan = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    validatePretokenPlan(plan);
+    const entries = plan.enabled === false ? [] : plan.checks
+      .filter(entry => entry.enabled !== false)
+      .map(({ id, tool, arguments: args }) => ({ id, tool, args }));
     return { key, entries };
   } catch (error) {
     return { key, entries: [], error: error instanceof SyntaxError ? 'pretoken JSON 格式错误' : error.message };
@@ -268,8 +288,8 @@ export function renderStartupChecksForPrompt(snapshot, { localStamp, maxChars = 
  */
 export function createTrustedWorkspaceChangesCheck({ inspectWorkspaces, readWatch, now = Date.now } = {}) {
   return {
-    id: 'trusted_workspace_changes',
-    toolName: 'workspace_file_changes',
+    id: WORKSPACE_CHECK_ID,
+    toolName: WORKSPACE_CHECK_TOOL,
     version: 1,
     order: 10,
     required: true,

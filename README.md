@@ -1,6 +1,8 @@
 # Newmark2DSH
 
-## 0.3.99 NewMate
+## NewMate
+
+NewMate 挂载时按 pretoken 的 id 和通信工具的 name 增补首次交付的内置成员。新增成员默认启用，现有自定义条目、参数和整族停用状态保留。两份 JSON 的启停、参数与自动发送协议见 [NewMate 配置文档](https://github.com/positer/Newmark-Agent/tree/master/Newmark2DSH#桌宠短句和-pretoken-检查)。
 
 ### 桌宠短句和 pretoken 检查
 

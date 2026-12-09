@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { executeOne, readToolSchemas } from '../../../lib/tool-batch.js';
 import { isDesktopTool } from './desktop-tools.js';
+import { FAMILY_CONFIG_LIMIT, syncToolFamilyConfig } from './tool-family-config.js';
 
 export const COMMUNICATION_FAMILY = '通信工具族';
 export const COMMUNICATION_CONFIG = 'newmate-communication.json';
@@ -76,13 +77,40 @@ function matches(spec, value) {
   }
 }
 
+function validateCommunicationPlan(plan) {
+  if (plan.family !== COMMUNICATION_FAMILY || !Array.isArray(plan.tools) || plan.tools.length > 24
+    || (plan.enabled !== undefined && typeof plan.enabled !== 'boolean')) throw Error('family、enabled 或 tools 格式无效');
+  const names = new Set();
+  for (const entry of plan.tools) {
+    if (!object(entry) || typeof entry.name !== 'string' || !/^newmate_(?:comm_[a-z0-9_]{1,40}|wechat_send_(?:text|file))$/.test(entry.name)
+      || names.has(entry.name) || typeof entry.tool !== 'string'
+      || !/^[A-Za-z_][\w.-]{0,99}$/.test(entry.tool) || typeof entry.description !== 'string'
+      || !entry.description.trim() || entry.description.length > 500 || entry.schema?.type !== 'object' || !supportedSchema(entry.schema)
+      || (entry.enabled !== undefined && typeof entry.enabled !== 'boolean')
+      || (entry.allowAutomatic !== undefined && typeof entry.allowAutomatic !== 'boolean')
+      || (entry.arguments !== undefined && !object(entry.arguments))
+      || (entry.name === CLAWBOT_FILE && entry.tool !== 'clawbot.sendFile')
+      || (entry.name === CLAWBOT_TEXT && entry.tool !== 'clawbot.sendText')
+      || (/^(?:newmate_|agent_api_|heartbeat_)/i.test(entry.tool) || entry.tool === 'run_code'
+        || isDesktopTool(entry.tool))) throw Error('通信工具条目无效');
+    names.add(entry.name);
+  }
+}
+
+export function syncCommunicationConfig(root, logger) {
+  syncToolFamilyConfig(path.join(root, 'config', COMMUNICATION_CONFIG), {
+    defaults: DEFAULT_COMMUNICATION_PLAN, list: 'tools', identity: 'name',
+    legacy: [CLAWBOT_TEXT, CLAWBOT_FILE], validate: validateCommunicationPlan, logger,
+  });
+}
+
 export function createCommunicationFamily({ root, tools, getChannel, logger }) {
   const file = path.join(root, 'config', COMMUNICATION_CONFIG);
   let cached;
   function read() {
     let raw = null;
     try {
-      if (fs.statSync(file).size > 64 * 1024) throw Error('配置不得超过 64 KiB');
+      if (fs.statSync(file).size > FAMILY_CONFIG_LIMIT) throw Error('配置不得超过 64 KiB');
       raw = fs.readFileSync(file, 'utf8');
     } catch (error) {
       if (error.code !== 'ENOENT') raw = 'unreadable';
@@ -90,22 +118,9 @@ export function createCommunicationFamily({ root, tools, getChannel, logger }) {
     if (cached?.raw === raw) return cached;
     try {
       const plan = raw === null ? DEFAULT_COMMUNICATION_PLAN : JSON.parse(raw.replace(/^\uFEFF/, ''));
-      if (plan.family !== COMMUNICATION_FAMILY || !Array.isArray(plan.tools) || plan.tools.length > 24) throw Error('family 或 tools 格式无效');
-      const names = new Set();
-      for (const entry of plan.tools) {
-        if (!object(entry) || typeof entry.name !== 'string' || !/^newmate_(?:comm_[a-z0-9_]{1,40}|wechat_send_(?:text|file))$/.test(entry.name)
-          || names.has(entry.name) || typeof entry.tool !== 'string'
-          || !/^[A-Za-z_][\w.-]{0,99}$/.test(entry.tool) || typeof entry.description !== 'string'
-          || !entry.description.trim() || entry.description.length > 500 || entry.schema?.type !== 'object' || !supportedSchema(entry.schema)
-          || (entry.allowAutomatic !== undefined && typeof entry.allowAutomatic !== 'boolean')
-          || (entry.arguments !== undefined && !object(entry.arguments))
-          || (entry.name === CLAWBOT_FILE && entry.tool !== 'clawbot.sendFile')
-          || (entry.name === CLAWBOT_TEXT && entry.tool !== 'clawbot.sendText')
-          || (/^(?:newmate_|agent_api_|heartbeat_)/i.test(entry.tool) || entry.tool === 'run_code'
-            || isDesktopTool(entry.tool))) throw Error('通信工具条目无效');
-        names.add(entry.name);
-      }
-      cached = { raw, entries: plan.tools, targets: new Set(plan.tools.map(entry => entry.tool)) };
+      validateCommunicationPlan(plan);
+      const entries = plan.enabled === false ? [] : plan.tools.filter(entry => entry.enabled !== false);
+      cached = { raw, entries, targets: new Set(plan.tools.map(entry => entry.tool)) };
     } catch {
       logger?.warn?.('NewMate 通信工具族配置无效，已暂停模型发送工具');
       cached = { raw, entries: [], targets: cached?.targets ?? new Set(), error: '通信工具族配置无效' };
