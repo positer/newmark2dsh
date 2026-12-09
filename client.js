@@ -2288,6 +2288,56 @@ function readPageGlobals() {
             .nm-composer-wrap{position:relative;padding:8px 28px 18px;background:var(--dsw-alias-bg-base, Canvas)}.nm-page .nm-scroll-bottom{position:absolute;left:50%;bottom:calc(100% + 12px);transform:translateX(-50%);z-index:4;display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:999px;background:var(--nm-surface);color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));font-size:12px;line-height:1.2;box-shadow:0 6px 20px #0000003d;backdrop-filter:blur(8px);white-space:nowrap;transition:background .15s,color .15s,border-color .15s,transform .15s}.nm-page .nm-scroll-bottom:hover{background:var(--nm-surface);color:var(--dsw-alias-label-primary, CanvasText);border-color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));transform:translateX(-50%) translateY(-1px)}.nm-page .nm-scroll-bottom svg{flex-shrink:0}.nm-composer{max-width:760px;margin:auto;padding:13px 15px 10px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:16px;background:var(--nm-surface)}.nm-composer textarea{display:block;width:100%;resize:none;caret-color:var(--dsw-alias-label-primary, CanvasText);min-height:54px;max-height:150px;background:transparent;border:0;outline:none;line-height:1.6;padding:0}.nm-composer:focus-within{border-color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-page .nm-composer textarea:focus-visible{outline:none}.nm-composer textarea::placeholder{color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));opacity:1}.nm-composer-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}.nm-composer-hint{margin-left:auto;margin-right:2px;font-size:11px;line-height:1.4;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}.nm-page button.nm-send{background:var(--dsw-alias-button-primary-fill,CanvasText);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas));font-size:12px;padding:7px 16px}.nm-page button.nm-send:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-button-primary-fill,CanvasText));color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas))}.nm-page button.nm-send:active:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-button-primary-fill,CanvasText));color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas));opacity:.88}.nm-page button.nm-send:disabled{background:var(--dsw-alias-button-primary-fill,CanvasText);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas))}.nm-error{max-width:760px;margin:0 auto 8px;font-size:12px;line-height:1.6;color:var(--dsw-alias-state-error-primary, CanvasText)}.nm-pending{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));max-width:760px;margin:12px auto}.nm-live{font-size:11px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas))}.nm-question{max-width:760px;margin:0 auto 10px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:12px;padding:14px 16px;background:var(--nm-surface)}.nm-question-text{margin:0 0 10px;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-primary, CanvasText)}.nm-option{display:block;width:100%;text-align:left;margin:0 0 8px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:9px;background:transparent;color:inherit;cursor:pointer;font-size:12px;line-height:1.5}.nm-option:hover{border-color:var(--dsw-alias-brand-primary, LinkText)}.nm-option:disabled{opacity:.55;cursor:default}.nm-option-label{font-weight:600}.nm-option-desc{display:block;margin-top:3px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));font-size:11px}.nm-cu-approval{position:absolute;inset:0;z-index:30;display:grid;place-items:center;padding:20px;background:#0006}.nm-cu-approval .nm-question{width:min(100%,460px);max-height:90%;overflow:auto;margin:0;background:var(--nm-surface)}.nm-question-manual{display:flex;gap:8px;margin-top:4px}.nm-question-manual input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:8px;background:var(--dsw-alias-bg-base, Canvas);color:inherit;font-size:12px}.nm-question-manual button{padding:8px 14px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:8px;background:var(--nm-surface);color:inherit;cursor:pointer;font-size:12px}.nm-live-thought{max-width:760px;margin:0 auto 8px;padding-left:9px;border-left:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));font-size:11px;line-height:1.7;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}.nm-task-notice{max-width:760px;margin:-12px auto 22px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));display:flex;align-items:center;gap:8px}.nm-task-notice.current{color:var(--dsw-alias-state-error-primary, CanvasText)}.nm-rename{display:flex;gap:4px;padding:7px}.nm-rename input{width:100%;min-width:0;background:transparent;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:5px;padding:6px}
             @media(max-width:760px){.nm-page{grid-template-columns:minmax(0,1fr)}.nm-history{display:none}.nm-history-open .nm-history{display:flex;position:absolute;left:0;top:72px;bottom:0;width:240px;z-index:5;box-shadow:12px 0 35px #0003}.nm-history-toggle{display:inline-block}.nm-header{padding:14px 16px;gap:8px}.nm-header-actions{gap:2px}.nm-feed{padding:22px 18px}.nm-composer-wrap{padding:8px 16px 14px}.nm-subtitle{font-size:11px}.nm-message.user .nm-message-body{max-width:94%}}@media(prefers-reduced-motion:reduce){.nm-page *{transition:none}}
             .nm-attachments{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}.nm-attach{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:999px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 6px 6px 0}.nm-attach-size{opacity:.65}.nm-page .nm-attach button{border:0;background:transparent;padding:0 2px;font-size:12px;color:inherit;opacity:.7}.nm-page .nm-attach button:hover{opacity:1}.nm-page .nm-attach-btn{font-size:12px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:9px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));white-space:nowrap}.nm-page .nm-attach-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary, CanvasText)}.nm-load-older{display:flex;justify-content:center;max-width:760px;margin:0 auto 20px}.nm-load-older button{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));padding:6px 14px;border-radius:999px}.nm-epoch-divider{max-width:760px;margin:18px auto 24px;display:flex;align-items:center;gap:12px;font-size:11px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas))}.nm-epoch-divider::before,.nm-epoch-divider::after{content:'';flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-refresh-banner{max-width:760px;margin:12px auto;font-size:12px;color:var(--dsw-alias-brand-primary, LinkText)}`;
+          const NEWMATE_GREETINGS = {
+            morning: [
+              ['早上好！', 'Good morning!'],
+              ['早安，新的一天开始了。', 'Morning! A new day begins.'],
+              ['早上好，慢慢进入今天的节奏。', 'Morning! Ease into the day at your own pace.'],
+              ['早安，愿今天有个顺利的开头。', 'Good morning! Hope your day is off to a smooth start.'],
+              ['早上好，今天也从一件小事开始吧。', 'Morning! One small thing is a fine place to start.'],
+              ['早安，祝你有个轻松的早晨。', 'Good morning! Hope you have an easy morning.'],
+              ['早上好，很高兴今天见到你。', 'Good morning! Glad to see you today.'],
+            ],
+            noon: [
+              ['中午好！', 'Hello! Hope midday finds you well.'],
+              ['中午好，忙的话也记得歇一会儿。', 'Hello! If it’s a busy day, take a moment to pause.'],
+              ['中午好，祝你午餐愉快。', 'Hope you have a lovely lunch.'],
+              ['到中午了，给自己留点休息时间吧。', 'It’s midday. A little break might feel good.'],
+              ['中午好，愿你有个轻松的午间。', 'Hope you have a quiet moment around midday.'],
+              ['中午好，半天过去了，慢慢来就好。', 'Halfway through the day. No need to rush.'],
+              ['午安，愿这会儿能放松一下。', 'Hello! Hope you get a chance to unwind over lunch.'],
+            ],
+            afternoon: [
+              ['下午好！', 'Good afternoon!'],
+              ['下午好，接下来按自己的节奏来。', 'Good afternoon! Take the rest of the day at your own pace.'],
+              ['下午好，祝接下来的事都顺利。', 'Good afternoon! Hope things go smoothly from here.'],
+              ['下午好，给自己留个喝水的空当。', 'Afternoon! A quick water break might be nice.'],
+              ['下午好，手边的事可以一件一件来。', 'Good afternoon! One thing at a time is plenty.'],
+              ['下午好，愿你今天还有些清闲。', 'Afternoon! Hope there’s a little breathing room left in your day.'],
+              ['下午好，很高兴这会儿见到你。', 'Good afternoon! It’s nice to see you.'],
+            ],
+            evening: [
+              ['晚上好！', 'Good evening!'],
+              ['晚上好，愿今晚过得轻松。', 'Good evening! Hope you have a relaxing night.'],
+              ['晚上好，给今天留一点收尾的时间。', 'Good evening! A little time to wind down can feel good.'],
+              ['晚上好，做不完的事可以留给明天。', 'Evening! Some things can wait until tomorrow.'],
+              ['晚上好，愿你今晚有一段安静的时间。', 'Good evening! Hope you get a quiet moment to yourself.'],
+              ['晚上好，今天也辛苦了。', 'Good evening! Hope you can take it easy after today.'],
+              ['晚上好，祝你今晚休息得好。', 'Good evening! Hope you get some good rest tonight.'],
+            ],
+          };
+
+          function newMateGreeting(now, locale) {
+            const hour = now.getHours();
+            const period = hour < 5 || hour >= 18 ? 'evening'
+              : hour < 11 ? 'morning' : hour < 14 ? 'noon' : 'afternoon';
+            const civilDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000;
+            const greetings = NEWMATE_GREETINGS[period];
+            const index = ((civilDay % greetings.length) + greetings.length) % greetings.length;
+            const [zh, en] = greetings[index];
+            return locale === 'en' ? en : zh;
+          }
+
           function NewMatePanel() {
 
             const [preview,setPreview]=React.useState(null),[previewExpanded,setPreviewExpanded]=React.useState(false),[previewSource,setPreviewSource]=React.useState(false);
@@ -2308,15 +2358,10 @@ function readPageGlobals() {
 
             const [todoOpen,setTodoOpen]=React.useState(false), [todoRepeat,setTodoRepeat]=React.useState('none'), [todoEvery,setTodoEvery]=React.useState(1), [todoDays,setTodoDays]=React.useState([]),[todoContent,setTodoContent]=React.useState(''),[todoTime,setTodoTime]=React.useState(''),[todoMode,setTodoMode]=React.useState('conversation');
             const [wechatOpen,setWechatOpen]=React.useState(false);
-            const hints = Array.isArray(state.companionHints) && state.companionHints.length ? state.companionHints : ['你好！','今天顺利吗？','想聊点什么？'];
-            const hintKey = JSON.stringify(hints);
-            const [hintIndex, setHintIndex] = React.useState(0);
-            React.useEffect(() => {
-              setHintIndex(0);
-              if (!state.settings.companion || hints.length < 2) return undefined;
-              const timer = setInterval(() => setHintIndex(index => (index + 1) % hints.length), 6000);
-              return () => clearInterval(timer);
-            }, [hintKey, state.settings.companion]);
+            const language = window.document?.documentElement?.lang?.toLowerCase().split('-')[0];
+            const subtitle = state.settings.companion
+              ? newMateGreeting(new Date(), language)
+              : language === 'en' ? 'With you through MemoryLab memory' : '由 MemoryLab 记忆陪伴你';
             const feed=React.useRef(null),feedContent=React.useRef(null),follow=React.useRef(true),anchorScroll=React.useRef(null),drafts=React.useRef(window.__NEWMARK_NEWMATE_DRAFTS__||= {}),revision=React.useRef(0);
             const readerClient=React.useRef(`newmate-page-${Math.random().toString(36).slice(2)}`),readerSequence=React.useRef(0);
             const sourceLookup=React.useMemo(()=>{
@@ -2563,7 +2608,7 @@ function readPageGlobals() {
               return h(NewMateSettingsView,{state,act,busy,error:String(error||''),onBack:()=>setSettingsView(false)});
             }
             return h('section',{className:'nm-page','aria-label':'NewMate 聊天'},h('style',null,NEWMATE_CHAT_CSS),
-              h('main',{className:'nm-main'},h('header',{className:'nm-header'},h('div',{className:'nm-brand'},h('span',{className:'nm-brand-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:''})),h('div',{className:'nm-heading'},h('h2',null,'NewMate'),h('span',{className:'nm-subtitle'},state.settings.companion?hints[hintIndex % hints.length]:'由 MemoryLab 记忆陪伴你'))),h('div',{className:'nm-header-actions'},h('button',{'aria-label':'打开 toDoList 待办',onClick:()=>{setPreview(null);setTodoOpen(v=>!v);}},'待办'),h('button',{className:'nm-refresh-btn','aria-label':'刷新上下文并全量扫掠记忆',disabled:busy||state.contextRefresh?.running,onClick:()=>act({action:'refresh-context'})},state.contextRefresh?.running?'刷新中…':'刷新'),toggle,h('button',{'aria-label':'Newmark 插件设置',onClick:()=>setSettingsView(true)},'设置'))),
+              h('main',{className:'nm-main'},h('header',{className:'nm-header'},h('div',{className:'nm-brand'},h('span',{className:'nm-brand-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:''})),h('div',{className:'nm-heading'},h('h2',null,'NewMate'),h('span',{className:'nm-subtitle'},subtitle))),h('div',{className:'nm-header-actions'},h('button',{'aria-label':'打开 toDoList 待办',onClick:()=>{setPreview(null);setTodoOpen(v=>!v);}},'待办'),h('button',{className:'nm-refresh-btn','aria-label':'刷新上下文并全量扫掠记忆',disabled:busy||state.contextRefresh?.running,onClick:()=>act({action:'refresh-context'})},state.contextRefresh?.running?'刷新中…':'刷新'),toggle,h('button',{'aria-label':'Newmark 插件设置',onClick:()=>setSettingsView(true)},'设置'))),
                 h('div',{className:'nm-feed',ref:feed,role:'log','aria-live':'polite',onScroll:onFeedScroll},
                   h('div',{ref:feedContent,style:{display:'flow-root'}},
                   hiddenCount>0&&h('div',{className:'nm-load-older'},h('button',{type:'button',onClick:loadOlderHistory},'查看更早记录（还有 '+hiddenCount+' 条）')),
