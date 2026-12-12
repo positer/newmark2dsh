@@ -121,7 +121,10 @@ const ADOPT_LIMIT = 8;
  * second copy of it, free to drift. */
 export const RESTART_DEFAULT_PROMPT = 'DSH已重启，继续完成当前任务';
 
-export function createHeartBeat({ root, agents, goals = () => null, controller = createRestartController(root), probe = probeDesktop, pid = process.pid, version, logger, now = Date.now }) {
+export function createHeartBeat({ root, agents, goals = () => null, locale = () => 'zh', controller, probe, pid = process.pid, version, logger, now = Date.now }) {
+  const getLocale = typeof locale === 'function' ? locale : () => (locale || 'zh');
+  controller ||= createRestartController(root, { locale: getLocale });
+  probe ||= () => probeDesktop(getLocale());
   const failures = createErrorLog({root,logger});
   /**
    * The version a restart should end up running: the one ON DISK, not the one this process was

@@ -22,6 +22,7 @@ export const BUILTIN_MESSAGE_SOURCES = Object.freeze([
   Object.freeze({
     id: SOURCE_PROACTIVE_SELF_ACTIVATION,
     label: '主动自激活',
+    labelEn: 'Proactive Activation',
     promptLabel: '主动自激活（系统定时/事件触发，无用户输入）',
     kind: 'automatic',
     displayInPage: false,
@@ -30,6 +31,7 @@ export const BUILTIN_MESSAGE_SOURCES = Object.freeze([
   Object.freeze({
     id: SOURCE_CHAT_INPUT,
     label: '聊天输入',
+    labelEn: 'Chat Input',
     promptLabel: '用户聊天输入（NewMate 页面聊天框）',
     kind: 'user',
     displayInPage: true,
@@ -38,6 +40,7 @@ export const BUILTIN_MESSAGE_SOURCES = Object.freeze([
   Object.freeze({
     id: SOURCE_WECHAT_CLAWBOT,
     label: '微信 ClawBot',
+    labelEn: 'WeChat ClawBot',
     promptLabel: '微信 ClawBot 发送（用户通过微信手机端发来，回复的纯文字 plain 版本会同步回传至微信；无需再用发送工具重复发同一条答复）',
     kind: 'user',
     displayInPage: true,
@@ -108,6 +111,7 @@ export function createMessageSourceRegistry(initial = BUILTIN_MESSAGE_SOURCES) {
     const id = rawId.toLowerCase();
     const label = cleanString(descriptor.label, 40);
     if (!label) throw Error('消息来源 label 不能为空');
+    const labelEn = cleanString(descriptor.labelEn, 40) || label;
     const promptLabel = cleanString(descriptor.promptLabel, 200) || label;
     const kind = VALID_KINDS.has(descriptor.kind) ? descriptor.kind : 'user';
     const displayInPage = typeof descriptor.displayInPage === 'boolean' ? descriptor.displayInPage : kind !== 'automatic';
@@ -122,7 +126,7 @@ export function createMessageSourceRegistry(initial = BUILTIN_MESSAGE_SOURCES) {
       }
     }
 
-    const record = { id, label, promptLabel, kind, displayInPage, aliases };
+    const record = { id, label, labelEn, promptLabel, kind, displayInPage, aliases };
     entries.set(id, record);
     for (const alias of aliases) {
       aliasMap.set(alias, id);
@@ -243,6 +247,7 @@ export function createMessageSourceRegistry(initial = BUILTIN_MESSAGE_SOURCES) {
     return [...entries.values()].map((item) => ({
       id: item.id,
       label: item.label,
+      labelEn: item.labelEn,
       promptLabel: item.promptLabel,
       kind: item.kind,
       displayInPage: item.displayInPage,
@@ -253,9 +258,10 @@ export function createMessageSourceRegistry(initial = BUILTIN_MESSAGE_SOURCES) {
   function catalog() {
     return {
       version: MESSAGE_SOURCE_SCHEMA_VERSION,
-      sources: list().map(({ id, label, kind, displayInPage, aliases }) => ({
+      sources: list().map(({ id, label, labelEn, kind, displayInPage, aliases }) => ({
         id,
         label,
+        labelEn,
         kind,
         displayInPage,
         aliases,

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRoot } from '../../../lib/root.js';
+import { pickLocaleText, resolveLocale } from '../../../lib/locale.js';
 import { bubbleSummary } from '../../newmate/lib/presentation.js';
 import { menuThemePath } from './desktop-menu-theme.js';
 
@@ -19,13 +20,14 @@ const users = new Map();
 let shellExe = '';
 let readerUntil = 0;
 let bubbleDark = true;
+let petLocale = 'zh';
 let cuMode='virtual',spacePreview={};
 export const DESKTOP_PET_EXPRESSIONS = Object.freeze(['neutral', 'thinking', 'idea', 'happy', 'confused', 'working']);
 let expressionSeq = 0;
 let petExpression = { name: 'neutral', id: '', setAt: 0, expiresAt: 0 };
 export function updateDesktopPetExpression(name = 'neutral', { durationMs = 0, id } = {}) {
   const next = String(name || 'neutral');
-  if (!DESKTOP_PET_EXPRESSIONS.includes(next)) throw Error('无效桌宠表情: ' + next);
+  if (!DESKTOP_PET_EXPRESSIONS.includes(next)) throw Error(pickLocaleText(petLocale, '无效桌宠表情: ' + next, 'Invalid desktop pet expression: ' + next));
   const nowMs = Date.now();
   const ttl = Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs) : 0;
   petExpression = {
@@ -38,11 +40,12 @@ export function updateDesktopPetExpression(name = 'neutral', { durationMs = 0, i
   return { ok: true, expression: { ...petExpression } };
 }
 export function updateDesktopPetCU({mouseMode='virtual',preview}={}){cuMode=mouseMode;if(preview)spacePreview=preview;syncMode();return{ok:true};}
-export function updateDesktopPetTheme(dark){if(typeof dark!=='boolean')throw Error('主题无效');if(bubbleDark!==dark){bubbleDark=dark;syncMode();}return{ok:true,dark};}
+export function updateDesktopPetTheme(dark){if(typeof dark!=='boolean')throw Error(pickLocaleText(petLocale, '主题无效', 'Invalid theme'));if(bubbleDark!==dark){bubbleDark=dark;syncMode();}return{ok:true,dark};}
+export function updateDesktopPetLocale(locale){const next=resolveLocale(locale);if(petLocale!==next){petLocale=next;syncMode();}return{ok:true,locale:petLocale};}
 let openChat = {id:''};
 const notices = [];
 export const petPresentation = ({companion=false,cu=false}={}) => ({visible:companion||cu,companion,cu,outline:cu});
-function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,cuMode,spacePreview,expression:petExpression};}
+function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,locale:petLocale,cuMode,spacePreview,expression:petExpression};}
 function syncMode() {if(record)fs.writeFileSync(path.join(record.directory,'mode.json'),JSON.stringify(mode()));}
 export function updateDesktopPetFocus(until) {readerUntil=Number.isFinite(until)?until:0;syncMode();}
 export function companionPetEvents() {
@@ -54,7 +57,7 @@ export function companionPetEvents() {
 // Kept for old clients; NewMate has no OS notification outbox.
 export function claimDesktopPetNotice(){return{ok:true,notice:null};}
 export function notifyDesktopPet(message) {
-  if(!record||!users.has('companion'))throw Error('陪伴桌宠未运行');
+  if(!record||!users.has('companion'))throw Error(pickLocaleText(petLocale, '陪伴桌宠未运行', 'Companion desktop pet is not running'));
   if(notices.some(n=>n.id===message.id))return{ok:true,duplicate:true};
   notices.push({id:message.id,threadId:message.threadId,title:'NewMate',text:bubbleSummary(message.text,message.summary),bubble:bubbleSummary(message.text,message.summary),system:false,silent:message.autonomous===true});while(notices.length>50)notices.shift();
   fs.writeFileSync(path.join(record.directory,'notifications.json'),JSON.stringify(notices));

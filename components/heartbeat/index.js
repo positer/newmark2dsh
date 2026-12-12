@@ -9,7 +9,7 @@ export const SNAPSHOT_GLOBAL = '__NEWMARK_HEARTBEAT__';
 export function apply(ctx, config) {
   const core = ctx.get?.('newmarkComponents');
   const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
-  const beat = createHeartBeat({ root: resolveRoot(config), agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), version, logger:ctx.logger });
+  const beat = createHeartBeat({ root: resolveRoot(config), agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), locale: () => core?.locale?.() || 'zh', version, logger:ctx.logger });
   if (core) core.heartBeat = beat;
   ctx.effect(() => () => { beat.stop(); if (core?.heartBeat === beat) delete core.heartBeat; }, 'heartbeat-bridge');
   ctx.effect(() => { const timer = setInterval(() => beat.tick().catch(e => ctx.logger?.warn?.(e.message)), 2000); timer.unref?.(); return () => clearInterval(timer); }, 'heartbeat-delivery');
@@ -29,7 +29,7 @@ export function apply(ctx, config) {
     }, additionalProperties: false }, output,
     execute: (a, e) => beat.schedule(typeof a.prompt === 'string' && a.prompt.trim() !== '' ? a.prompt : RESTART_DEFAULT_PROMPT, currentConversation(e), e, { intentId: a.intentId }),
   }), 'heartbeat-task-tool');
-  ctx.effect(() => ctx.tools.register({ name: 'heartbeat_activity', description: '目标不需要手动设置：本组件在重启前记录所有活动对话的目标状态，重启后自动恢复当时 active 的目标（heartbeat_activity 的 goal_restore 回执）；只有自动恢复没成功、而 get_goal 仍显示 paused 或 active+disarmed 时，才调用 goal_restore 补一次。不要用原生 create_goal 或 update_goal 做恢复——自动续跑轮里它们必被拒（requires a direct human turn on a top-level agent），而且它们能改写目标、goal_restore 不能。 Read-only: which OTHER conversations are running right now. Call it before deciding how to restart — heartbeat_restart refuses to restart until it has reported this, so use it to decide between force:true (nobody else is running, or you accept interrupting them) and broadcast:true (wait for every running conversation to register its continuation).',
+  ctx.effect(() => ctx.tools.register({ name: 'heartbeat_activity', host: 'independent', description: '目标不需要手动设置：本组件在重启前记录所有活动对话的目标状态，重启后自动恢复当时 active 的目标（heartbeat_activity 的 goal_restore 回执）；只有自动恢复没成功、而 get_goal 仍显示 paused 或 active+disarmed 时，才调用 goal_restore 补一次。不要用原生 create_goal 或 update_goal 做恢复——自动续跑轮里它们必被拒（requires a direct human turn on a top-level agent），而且它们能改写目标、goal_restore 不能。 Read-only: which OTHER conversations are running right now. Call it before deciding how to restart — heartbeat_restart refuses to restart until it has reported this, so use it to decide between force:true (nobody else is running, or you accept interrupting them) and broadcast:true (wait for every running conversation to register its continuation).',
     parameters: { type: 'object', properties: {}, additionalProperties: false }, output,
     execute: (a, e) => beat.activity(e),
   }), 'heartbeat-activity-tool');
@@ -41,7 +41,7 @@ export function apply(ctx, config) {
    * conversation's goal. See beat.restoreGoal for what it refuses (blocked, complete, everything
    * that is not a pause).
    */
-  ctx.effect(() => ctx.tools.register({ name: 'goal_restore', description: 'Restore THIS conversation\'s goal and nothing else: resume a PAUSED goal, or re-arm an ACTIVE goal the host disarmed when the session resumed. Works in any host turn, including an automatic continuation where the host\'s own update_goal{action:"resume"} is refused ("requires a direct human turn on a top-level agent"). It takes no arguments: it cannot rewrite the objective, change the round cap, un-block a BLOCKED goal, revive a COMPLETE one, or touch another conversation - those all answer with their own code (goal_blocked / goal_complete / no_goal / not_restorable). Call this instead of create_goal or update_goal whenever the job is \'the goal stopped and should run again\'.',
+  ctx.effect(() => ctx.tools.register({ name: 'goal_restore', host: 'independent', description: 'Restore THIS conversation\'s goal and nothing else: resume a PAUSED goal, or re-arm an ACTIVE goal the host disarmed when the session resumed. Works in any host turn, including an automatic continuation where the host\'s own update_goal{action:"resume"} is refused ("requires a direct human turn on a top-level agent"). It takes no arguments: it cannot rewrite the objective, change the round cap, un-block a BLOCKED goal, revive a COMPLETE one, or touch another conversation - those all answer with their own code (goal_blocked / goal_complete / no_goal / not_restorable). Call this instead of create_goal or update_goal whenever the job is \'the goal stopped and should run again\'.',
     parameters: { type: 'object', properties: {}, additionalProperties: false }, output,
     execute: (a, e) => beat.restoreGoal(e),
   }), 'heartbeat-goal-restore-tool');

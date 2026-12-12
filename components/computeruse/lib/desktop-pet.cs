@@ -293,7 +293,15 @@ internal sealed class DesktopViewer : Form {
     private bool closed,busy,dirty;private double progress;private string frameSource="";private Bitmap frame;
     internal bool Ready,Primed;private int presentation;internal long PresentedFrames;internal bool HasFrame;
     internal double InitialScale=.08;
+    internal string petLocale="zh";
     internal string Message="正在加载虚拟桌面…";
+    internal void SetLocale(string locale){
+        string next=string.Equals(locale,"en",StringComparison.OrdinalIgnoreCase)?"en":"zh";
+        if(string.Equals(petLocale,next,StringComparison.Ordinal))return;
+        bool wasDefault=Message=="正在加载虚拟桌面…"||Message=="Loading virtual desktop...";
+        petLocale=next;
+        if(wasDefault){Message=petLocale=="en"?"Loading virtual desktop...":"正在加载虚拟桌面…";Submit();}
+    }
     internal Action Collapse;
     internal Rectangle FullBounds,ContentBounds;
     internal new Point Anchor;
@@ -320,7 +328,7 @@ internal sealed class DesktopViewer : Form {
             string file=Path.Combine(config.directory,"viewer.html");File.WriteAllText(file,ViewerHtml,Encoding.UTF8);string uri=new Uri(file).AbsoluteUri;
             core.NavigationStarting+=delegate(object sender,Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs e){if(e.Uri!=uri)e.Cancel=true;};
             core.Navigate(uri);
-        }catch(Exception ex){Message="虚拟桌面渲染不可用："+ex.Message;Ready=false;Collapse();}
+        }catch(Exception ex){Message=(petLocale=="en"?"Virtual desktop rendering unavailable: ":"虚拟桌面渲染不可用：")+ex.Message;Ready=false;Collapse();}
     }
     internal void SetFrameFile(string file,DateTime stamp){HasFrame=true;frameSource=new Uri(file).AbsoluteUri+"?v="+stamp.Ticks;Submit();}
     internal void ClearFrame(){HasFrame=false;frameSource="";Submit();}
@@ -358,6 +366,7 @@ internal sealed class DesktopBubble : Form {
     private bool dark;
     internal long Expires;
     internal void SetTheme(bool value){if(dark==value)return;dark=value;if(Visible)Render();}
+    internal void SetLocale(string locale){Text=string.Equals(locale,"en",StringComparison.OrdinalIgnoreCase)?"NewMate Message":"NewMate 消息";}
     internal DesktopBubble(){Text="NewMate 消息";FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;Cursor=Cursors.Hand;}
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override CreateParams CreateParams{get{var cp=base.CreateParams;cp.ExStyle|=0x08080088;return cp;}}
@@ -444,6 +453,8 @@ internal sealed class DesktopPet : Form {
     private DesktopBubble bubble;
     private string bubbleId="",bubbleThread="";
     private bool bubbleDark=true;
+    private string petLocale="zh";
+    private bool IsEn(){return string.Equals(petLocale,"en",StringComparison.OrdinalIgnoreCase);}
     private long readerUntil;
     private static long UtcMillis(){return(DateTime.UtcNow.Ticks-621355968000000000L)/10000;}
     private bool ReaderFocused(){
@@ -600,12 +611,14 @@ internal sealed class DesktopPet : Form {
         if(dshMenu==null) {
             dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)PresentFallbackInput();},SubmitInput);
             dshMenu.SetTheme(bubbleDark);
+            dshMenu.SetLocale(petLocale);
         }
     }
     private void PresentFallbackInput() {
         if(exitStarted>=0)return;
         if(fallbackInput==null) fallbackInput=new NativeCapsuleInput(SubmitInput,WriteStatus);
         fallbackInput.ApplyTheme(bubbleDark);
+        fallbackInput.SetLocale(petLocale);
         fallbackInput.Present(Bounds);
     }
     private void SubmitInput(string text) {
@@ -759,7 +772,13 @@ internal sealed class DesktopPet : Form {
                 bool previousCu=cu;companion=data.ContainsKey("companion")&&(bool)data["companion"];cu=!data.ContainsKey("cu")||(bool)data["cu"];
                 if(previousCu!=cu)Render();
                 if(data.ContainsKey("dshExe"))config.dshExe=Convert.ToString(data["dshExe"]);
-                bubbleDark=data.ContainsKey("bubbleDark")&&(bool)data["bubbleDark"];if(bubble!=null)bubble.SetTheme(bubbleDark);if(dshMenu!=null)dshMenu.SetTheme(bubbleDark);if(fallbackInput!=null)fallbackInput.ApplyTheme(bubbleDark);
+                bubbleDark=data.ContainsKey("bubbleDark")&&(bool)data["bubbleDark"];
+                string nextLocale=data.ContainsKey("locale")&&string.Equals(Convert.ToString(data["locale"]),"en",StringComparison.OrdinalIgnoreCase)?"en":"zh";
+                petLocale=nextLocale;
+                if(bubble!=null){bubble.SetTheme(bubbleDark);bubble.SetLocale(petLocale);}
+                if(dshMenu!=null){dshMenu.SetTheme(bubbleDark);dshMenu.SetLocale(petLocale);}
+                if(fallbackInput!=null){fallbackInput.ApplyTheme(bubbleDark);fallbackInput.SetLocale(petLocale);}
+                if(viewer!=null){viewer.SetLocale(petLocale);}
                 readerUntil=data.ContainsKey("readerUntil")?Convert.ToInt64(data["readerUntil"]):0;
                 if(!cu&&viewer!=null&&viewerOpening)Collapse();
                 if(data.ContainsKey("expression") && data["expression"] is Dictionary<string,object>){
@@ -785,7 +804,7 @@ internal sealed class DesktopPet : Form {
             foreach(var item in items){string id=Convert.ToString(item["id"]);if(!shownNotices.Add(id))continue;
                 if(ReaderFocused())continue;
                 noticeThread=item.ContainsKey("threadId")?Convert.ToString(item["threadId"]):"";
-                if(bubble==null){bubble=new DesktopBubble();bubble.OpenChat=()=>OpenChat(bubbleThread);}bubble.SetTheme(bubbleDark);bubbleId=id;bubbleThread=noticeThread;bubble.Present(Convert.ToString(item.ContainsKey("bubble")?item["bubble"]:item["text"]),Bounds,currentDpi,UtcMillis());
+                if(bubble==null){bubble=new DesktopBubble();bubble.OpenChat=()=>OpenChat(bubbleThread);}bubble.SetTheme(bubbleDark);bubble.SetLocale(petLocale);bubbleId=id;bubbleThread=noticeThread;bubble.Present(Convert.ToString(item.ContainsKey("bubble")?item["bubble"]:item["text"]),Bounds,currentDpi,UtcMillis());
                 // NewMate delivery is exclusively the shared desktop bubble.
                 PetFiles.WriteJson(Path.Combine(config.directory,"notification-ack.json"),new{id=id,submitted=false,bubble=true,notifications=hostNotices,at=DateTime.UtcNow.ToString("o")});
             }
@@ -874,13 +893,13 @@ internal sealed class DesktopPet : Form {
                 lastFrame=written; frameCount++; captureError=""; viewer.Message=""; viewer.SetProgress(reveal.Value);
                 try {
                     var facts=PetFiles.Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(config.directory,"capture.json")));
-                    if (Convert.ToInt32(facts["failed"])>0) viewer.Message="部分窗口暂时无法显示";
+                    if (Convert.ToInt32(facts["failed"])>0) viewer.Message=IsEn()?"Some windows cannot be displayed temporarily":"部分窗口暂时无法显示";
                 } catch (IOException) { } catch (ArgumentException) { }
             } catch (IOException) { } catch (ArgumentException) { }
         }
         DateTime latest=lastFrame>captureStarted ? lastFrame : captureStarted;
         if (capture.HasExited || (DateTime.UtcNow-latest).TotalSeconds>3) {
-            captureError="虚拟桌面画面暂不可用，正在重试";
+            captureError=IsEn()?"Virtual desktop preview unavailable, retrying...":"虚拟桌面画面暂不可用，正在重试";
             viewer.ClearFrame();
             viewer.Message=captureError; viewer.Invalidate();
             StopCapture(); retryAfter=DateTime.UtcNow.AddSeconds(2);

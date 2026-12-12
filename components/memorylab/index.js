@@ -20,6 +20,7 @@ import { resolveRoot } from './lib/root.js';
 import { embedJson } from './lib/embed.js';
 import { causeChain, describeError } from '../../lib/errors.js';
 import { createShortMemory } from './lib/short-memory.js';
+import { pickLocaleText } from '../../lib/locale.js';
 
 /** The page global this row publishes. */
 export const SNAPSHOT_GLOBAL = '__NEWMARK_MEMORYLAB__';
@@ -90,6 +91,10 @@ export const Config = schema
 
 export function apply(ctx, config) {
   const root = resolveRoot(config);
+  const getLocale = () => {
+    const configured = typeof config?.locale === 'function' ? config.locale() : config?.locale;
+    return configured || 'zh';
+  };
   const language = config?.language === 'zh' || config?.language === 'en' ? config.language : 'auto';
   /* The bound on the judgement half, read the way the other numbers in this bundle are: a value
    * the schema would not have produced is discarded rather than clamped, so the effective bound is
@@ -102,6 +107,7 @@ export function apply(ctx, config) {
   const memorylab = createMemoryLab({
     root,
     language,
+    locale: getLocale,
     // The deterministic rebuild runs while the page index is rendered, which is
     // what makes the panel's "reindex" action honest: it asks for a reload and the
     // rebuild happens on the Host half. It only writes when the index is actually
@@ -191,6 +197,7 @@ export function apply(ctx, config) {
             );
             send(200, {
               ...payload,
+              locale: getLocale(),
               reindexError: payload.reindexError || reindexError,
               source: 'route',
               rebuild: wanted,
@@ -211,7 +218,7 @@ export function apply(ctx, config) {
               detail: causeChain(error),
               fields: { route: SNAPSHOT_ROUTE },
             });
-            send(500, { ok: false, error: 'snapshot_failed', detail: String(error?.message ?? error) });
+            send(500, { ok: false, error: 'snapshot_failed', detail: String(error?.message ?? error), message: pickLocaleText(getLocale(), '读取记忆快照失败', 'Failed to read Memory Lab snapshot') });
           }
         },
       }),

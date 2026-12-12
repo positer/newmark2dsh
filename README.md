@@ -1,5 +1,9 @@
 # Newmark2DSH
 
+## 0.3.117 · DeepSeek Harness 0.3
+
+五个组件已在 0.3.0-alpha.1 的工具注册表验证。切换执行主机后，MemoryLab 仍可检索共享记忆，Agent API 和 NewMate 可查询状态，heartBeat 可查询活动与恢复目标。桌面输入、记忆写入和重启仍限本机。NewMate 优先使用宿主命令工具，缺失时提供本机命令退路，该退路不经过宿主沙箱与审批。
+
 ## NewMate
 
 NewMate 挂载时按 pretoken 的 id 和通信工具的 name 增补首次交付的内置成员。新增成员默认启用，现有自定义条目、参数和整族停用状态保留。两份 JSON 的启停、参数与自动发送协议见 [NewMate 配置文档](https://github.com/positer/Newmark-Agent/tree/master/Newmark2DSH#桌宠短句和-pretoken-检查)。

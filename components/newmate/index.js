@@ -12,15 +12,17 @@ import { createOfficialCuaBridge } from './lib/official-cua-bridge.js';
 import { readFencedReply } from './lib/reply-format.js';
 import { coreMemoryDefinition } from './lib/core-memory.js';
 import { interimDefinition } from './lib/interim.js';
+import { shellDefinition } from './lib/shell.js';
 import { createWechatChannel } from './lib/wechat-channel.js';
 import { CLAWBOT_FILE, createCommunicationFamily, syncCommunicationConfig } from './lib/communication-tools.js';
 import { syncPretokenConfig } from './lib/startup-checks.js';
 import { MONITOR_DEFAULTS, uniqueRoots } from './lib/workspace-diff.js';
 import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
-import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression } from '../computeruse/lib/desktop-pet.js';
+import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression, updateDesktopPetLocale } from '../computeruse/lib/desktop-pet.js';
 import { probeDesktop } from '../../lib/core-restart.js';
 import { officialCuActive } from '../computeruse/lib/official-cu-provider.js';
+import { pickLocaleText } from '../../lib/locale.js';
 export const name = 'newmark-newmate';
 export const inject = ['tools', 'webServer'];
 export const SNAPSHOT_GLOBAL = '__NEWMARK_NEWMATE__';
@@ -36,6 +38,8 @@ export function apply(ctx, config) {
   /** One-shot diagnostic: what the host compaction service exposes in this row scope. */
   const compactionProbe = () => { const service = ctx.get?.("compaction"); if (!service) return { present: false }; const keys = Object.keys(service); return { present: true, type: typeof service, keys, methods: keys.filter((key) => typeof service[key] === "function").map((key) => key + "/" + String(service[key]).slice(0, 160)) }; };
   const core = ctx.get?.('newmarkComponents');
+  const getLocale = () => core?.locale?.() || 'zh';
+  const tr = (zh, en) => pickLocaleText(getLocale(), zh, en);
   const privateTools = Object.create(null);
   const root = resolveRoot(config);
   syncPretokenConfig(root, ctx.logger);
@@ -46,10 +50,11 @@ export function apply(ctx, config) {
   let companionChange=Promise.resolve();
   const companion=enabled=>companionChange=companionChange.catch(()=>{}).then(async()=>{
     if(!enabled)return stopDesktopPet('companion_disabled','companion');
-    const owner=process.platform==='darwin'?{path:process.execPath}:await probeDesktop();if(disposed)return;
+    const owner=process.platform==='darwin'?{path:process.execPath}:await probeDesktop(getLocale());if(disposed)return;
     const answer=await startDesktopPet({usage:'companion',userRoot:resolveRoot(config),dshExe:owner.path});
     if(disposed){await stopDesktopPet('companion_disposed','companion');return;}
-    if(!answer.ok)throw Error(answer.error||'陪伴桌宠未能启动');
+    if(!answer.ok)throw Error(answer.error||tr('陪伴桌宠未能启动', 'Companion desktop pet failed to start'));
+    try{updateDesktopPetLocale(getLocale());}catch{}
     return answer;
   });
   const environment=()=>{const pet=companionPetEvents();let busy=false;try{const agents=(ctx.get?.('agents')?.list?.()||[]).filter((a)=>!a?.id?.startsWith?.('newmate-cua-')),jobs=ctx.get?.('jobs');busy=agents.some(a=>a.status==='running'||a.inbox?.nextTurn?.length>0||a.inbox?.nextStep?.length>0)||Boolean(jobs&&[undefined,...agents].some(a=>jobs.list(a?.id).some(j=>['running','stopping'].includes(j.status))));}catch{busy=true;}return{ready:pet.running&&pet.statusAgeMs<2000&&pet.window?.user_desktop_active===true,readerFocused:pet.window?.reader_focused===true,busy:busy||pet.window?.cu===true,idleMs:pet.window?.input_idle_ms??0};};
@@ -70,7 +75,23 @@ export function apply(ctx, config) {
     getMate: () => mate,
     logger: ctx.logger,
   });
-  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), getDesktopTools: () => core?.newMateDesktopTools, trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
+  /**
+   * NewMate's own runs borrow this native scope for the host's general tools (shell, files) whenever
+   * the conversation they answer for presents PTC or there is no conversation at all — the two cases
+   * where the run would otherwise be offered nothing it can execute by name. It is the same side
+   * Agent the official Computer Use and native web bridges use, created lazily and hidden from every
+   * conversation list (`newmate-cua-` prefix).
+   */
+  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), locale: getLocale, logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,hostScope: () => officialCua?.hostScope?.() ?? null,hostScopeNow: () => officialCua?.currentAgent?.() ?? null,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), getDesktopTools: () => core?.newMateDesktopTools, trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
+  /**
+   * Warm that scope before the first chat: the initialization payload (`newmate_memory_context`)
+   * reads it synchronously, so an unwarmed scope would describe NewMate as having no host tools
+   * while its first run would already have them. A host that cannot create one stays on the
+   * previous behaviour and logs why; nothing here retries or blocks.
+   */
+  Promise.resolve()
+    .then(() => officialCua?.hostScope?.())
+    .catch((error) => ctx.logger?.warn?.('newmate/host-scope: ' + (error?.message ?? error)));
   /**
    * The WeChat ClawBot channel. Driven from the settings page (one button, two states) and
    * independent of the companion switches: it forwards the final reply of a run the WeChat message
@@ -114,6 +135,18 @@ export function apply(ctx, config) {
    */
   const interim=interimDefinition({services:{mate:()=>mate}});
   privateTools[interim.name]=interim;
+  /**
+   * THE FALLBACK SHELL, as a private tool of the companion.
+   *
+   * It exists for one case: a run whose reach carries no shell tool of the host's own (the PTC root
+   * exposes only `run_code`, and a host that cannot build NewMate's native side Agent leaves the run
+   * on the host composition, which has no `pwsh`/`read`/`write` at all). `newMateRunTools` withholds
+   * this name whenever the host DOES offer one, and the definition refuses again at call time, so it
+   * cannot become the ordinary path. It runs in NewMate's own workspace, straight from this process:
+   * no host sandbox, no approval — which is the price of a fallback and the reason for both fences.
+   */
+  const shell=shellDefinition({base:()=>path.join(resolveRoot(config),'Work')});
+  privateTools[shell.name]=shell;
   const mcp=createNewMateMcp({root:resolveRoot(config),mate});
   for(const definition of mcp.definitions)ctx.effect(()=>ctx.tools.register(definition),`newmate-call-${definition.name}`);
   ctx.effect(()=>ctx.tools.register({name:'newmate_mcp_info',description:'Enable the NewMate MCP credential and return its endpoint path and local token file. The token is not returned in chat.',parameters:{type:'object',properties:{},additionalProperties:false},output:{schema:{type:'object'},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},execute:mcp.info}),'newmate-mcp-info');
@@ -257,7 +290,7 @@ export function apply(ctx, config) {
     return () => { disposed = true; clearTimeout(boot); clearTimeout(timer); };
   }, 'newmate-workspace-monitor');
   for (const [toolName, action] of [['newmate_task', (a, e) => mate.wake(a.prompt, e)], ['newmate_state', () => { const s = mate.snapshot ? mate.snapshot() : mate.state(); const { watch: _w, ...rest } = s; return { ...rest, agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), watch: mate.watchStatus(s), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list() }; }]]) {
-    ctx.effect(() => ctx.tools.register({ name: toolName, description: toolName === 'newmate_task' ? 'Persist a task in NewMate and awaken only this DSH conversation. No deletion permission.' : 'Read NewMate persistent tasks, companion state and the live agent-loop status of the current or last run (phase, model turn, tool calls, current tool, recent tool events).',
+    ctx.effect(() => ctx.tools.register({ name: toolName, ...(toolName === 'newmate_state' ? { host: 'independent' } : {}), description: toolName === 'newmate_task' ? 'Persist a task in NewMate and awaken only this DSH conversation. No deletion permission.' : 'Read NewMate persistent tasks, companion state and the live agent-loop status of the current or last run (phase, model turn, tool calls, current tool, recent tool events).',
       parameters: { type: 'object', properties: toolName === 'newmate_task' ? { prompt: { type: 'string', maxLength: 16000 } } : {}, required: toolName === 'newmate_task' ? ['prompt'] : [], additionalProperties: false },
       output: { schema: { type: 'object' }, render: (_, v) => [{ type: 'text', text: JSON.stringify(v) }] }, execute: action,
     }), `newmate-tool-${toolName}`);
@@ -326,7 +359,7 @@ export function apply(ctx, config) {
     const finish = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
     try {
       if (req.method !== 'POST') return finish(405, { ok: false, error: 'method_not_allowed' });
-      if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('请求来源无效');
+      if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(tr('请求来源无效', 'Invalid request origin'));
       const header = req.headers['x-newmate-filename'];
       const rawName = Array.isArray(header) ? header[0] : header;
       let name = '';
@@ -344,9 +377,9 @@ export function apply(ctx, config) {
         // Stop pulling: the rest of an oversized body is not worth reading, and the caller is told
         // why in a code it can act on.
         try { req.destroy(); } catch { /* the connection is already the caller's problem */ }
-        return finish(413, { ok: false, code: 'file_too_large', error: '文件超过 ' + UPLOAD_MAX_BYTES + ' 字节（本机自设上限，不是微信协议声明的上限）', limitBytes: UPLOAD_MAX_BYTES });
+        return finish(413, { ok: false, code: 'file_too_large', error: tr('文件超过 ' + UPLOAD_MAX_BYTES + ' 字节（本机自设上限，不是微信协议声明的上限）', 'File exceeds ' + UPLOAD_MAX_BYTES + ' bytes (local self-imposed limit)'), limitBytes: UPLOAD_MAX_BYTES });
       }
-      if (!bytes) return finish(400, { ok: false, code: 'file_empty', error: '请求体为空：没有可保存的字节。' });
+      if (!bytes) return finish(400, { ok: false, code: 'file_empty', error: tr('请求体为空：没有可保存的字节。', 'Empty request body: no bytes to save.') });
       const saved = mate.saveAttachment({ bytes: Buffer.concat(chunks), name, source: 'page' });
       if (!saved.ok) return finish(400, saved);
       finish(200, { ok: true, attachment: saved.entry });
@@ -365,17 +398,19 @@ export function apply(ctx, config) {
           const reply = message.role === 'assistant' ? readFencedReply(message.text) : null;
           return typeof reply?.text === 'string' ? { ...message, text: reply.text } : message;
         });
-        body = { ok: true, ...rest, messages: renderedMessages, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
+        const activeLocale = getLocale();
+        body = { ok: true, locale: activeLocale, ...rest, messages: renderedMessages, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(activeLocale), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
       }
       else if (req.method === 'POST') {
-        if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('请求来源无效');
-        const chunks=[];let bytes=0;for await(const chunk of req){const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);bytes+=buffer.length;if(bytes>64000)throw Error('请求过大');chunks.push(buffer);}const raw=Buffer.concat(chunks).toString('utf8');
+        if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(tr('请求来源无效', 'Invalid request origin'));
+        const chunks=[];let bytes=0;for await(const chunk of req){const buffer=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);bytes+=buffer.length;if(bytes>64000)throw Error(tr('请求过大', 'Request payload too large'));chunks.push(buffer);}const raw=Buffer.concat(chunks).toString('utf8');
         const input = JSON.parse(raw);
         switch(input.action){
           case 'todo-add':body=mate.todoAdd({activateAt:input.activateAt,content:input.content,mode:input.mode,repeat:input.repeat},undefined,'user');break;
           case 'todo-list':body=mate.todoList();break;
           case 'todo-cancel':body=mate.todoCancel(input.id);break;
           case 'theme':body=updateDesktopPetTheme(input.dark);break;
+          case 'locale':{const next=core?.setLocale?.(input.locale)||getLocale();try{updateDesktopPetLocale(next);}catch{}body={ok:true,locale:next};break;}
           case 'file-target':body={ok:true,path:referencedFile(mate.state().messages,input.id,input.path)};break;
           case 'file-content':body=readReferencedFile(mate.state().messages,input.id,input.path);break;
           case 'reveal-file':body=await revealReferencedFile({messages:mate.state().messages,id:input.id,target:input.path,controller:ctx.get?.('sessionController'),signal:new AbortController().signal});break;
@@ -390,7 +425,7 @@ export function apply(ctx, config) {
           case 'read':body=mate.markRead(input.id,input.focused===true,input.client,input.sequence);break;
           case 'attention':body=mate.attention(input.id,input.editing,input.client,input.sequence);break;
           case 'presence':body=mate.presence(input.focused===true,input.client,input.sequence);break;
-          default:throw Error('未知操作');
+          default:throw Error(tr('未知操作', 'Unknown action'));
         }
       } else { status = 405; body = { ok: false, error: 'method_not_allowed' }; }
     } catch (e) { mate.failure('newmate/chat',e); status = 400; body = { ok: false, error: e.message }; }

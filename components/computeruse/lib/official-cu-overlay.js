@@ -15,7 +15,7 @@ export function installOfficialCuOverlay(ctx, { start = startOverlay, stop = sto
   const hide = () => started.then(() => stop({ reason: 'official_cu_finished', ownerId: OFFICIAL_CU_PROVIDER })).catch(warn);
 
   ctx.on('tools/execute', async (execution, next) => {
-    if (disposed || !OFFICIAL_TOOLS.has(execution.name)
+    if (disposed || execution.host != null || execution.environment != null || !OFFICIAL_TOOLS.has(execution.name)
       || !officialCuActive(ctx) || execution.signal?.aborted) return next();
 
     generation += 1;

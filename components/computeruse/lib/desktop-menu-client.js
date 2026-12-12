@@ -1,12 +1,13 @@
 /** Capture the real DSH Menu DOM + ordered live CSS, including plugin overrides.
  * The native WebView consumes CSS/markup only, not the DSH application's scripts.
  */
-export function startDshMenuThemeBridge({React, createRoot, Menu, connection, renderSlider, sliderCss}) {
+export function startDshMenuThemeBridge({React, createRoot, Menu, connection, renderSlider, sliderCss, getLocale, subscribeLocale}) {
   if (!connection || !Menu) return () => {};
-  let disposed=false, busy=false, timer, last='', captured=null;
+  let disposed=false, busy=false, timer, last='', captured=null, capturedLocale='';
   const resources=new Map();
   const processedSheets=new WeakMap();
   let menuClasses=[];
+  const activeLocale=()=> (typeof getLocale==='function' && getLocale()==='en') ? 'en' : 'zh';
   const yieldToShell=()=>new Promise(resolve=>setTimeout(resolve,0));
   const sliderStyle=document.createElement('style');sliderStyle.textContent=sliderCss;document.head.append(sliderStyle);
   const attrs = element => Object.fromEntries([...element.attributes].filter(a => /^(class|style|lang|dir|data-[a-z0-9_-]+)$/.test(a.name)).map(a=>[a.name,a.value]));
@@ -70,7 +71,8 @@ export function startDshMenuThemeBridge({React, createRoot, Menu, connection, re
   async function sync() {
     if(disposed||busy) return; busy=true;
     try {
-      if(!captured) captured=await captureMenu();
+      const currentLocale=activeLocale();
+      if(!captured || capturedLocale!==currentLocale) { captured=await captureMenu(); capturedLocale=currentLocale; }
       const sheets=[...document.styleSheets,...(document.adoptedStyleSheets||[])];
       const chunks=[];
       let sliceStart=performance.now();
@@ -80,13 +82,15 @@ export function startDshMenuThemeBridge({React, createRoot, Menu, connection, re
         if(performance.now()-sliceStart>=4){await yieldToShell();sliceStart=performance.now();}
       }
       const css=chunks.join('\n');
+      const htmlAttributes=attrs(document.documentElement);
+      if(!htmlAttributes.lang || htmlAttributes.lang.slice(0,2).toLowerCase()!==currentLocale) htmlAttributes.lang=currentLocale;
       const bodyAttributes=attrs(document.body);
       // Include inherited resolved custom properties, including plugins' CSSOM token changes.
       const computed=getComputedStyle(document.body); let inherited='';
       for(const key of computed) if(key.startsWith('--')) inherited+=key+':'+computed.getPropertyValue(key)+';';
       bodyAttributes.style=(bodyAttributes.style||'')+';'+inherited;
       bodyAttributes.style+=';font-family:'+computed.getPropertyValue('font-family')+';font-size:'+computed.getPropertyValue('font-size')+';color:'+computed.getPropertyValue('color')+';';
-      const snapshot={version:1,...captured,css,htmlAttributes:attrs(document.documentElement),bodyAttributes};
+      const snapshot={version:1,locale:currentLocale,...captured,css,htmlAttributes,bodyAttributes};
       const body=JSON.stringify(snapshot);
       if(body===last||disposed) return;
       const response=await fetch(connection.path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-newmate-theme-token':connection.token},body});
@@ -100,6 +104,8 @@ export function startDshMenuThemeBridge({React, createRoot, Menu, connection, re
   observer.observe(document.head,{subtree:true,childList:true,characterData:true,attributes:true});
   observer.observe(document.documentElement,{attributes:true}); observer.observe(document.body,{attributes:true});
   // CSSStyleSheet.insertRule/replaceSync and adoptedStyleSheets do not emit DOM mutations.
-  const interval=setInterval(sync,3000); document.addEventListener('visibilitychange',schedule); sync();
-  return ()=>{disposed=true;clearTimeout(timer);clearInterval(interval);observer.disconnect();document.removeEventListener('visibilitychange',schedule);resources.clear();sliderStyle.remove();};
+  const interval=setInterval(sync,3000); document.addEventListener('visibilitychange',schedule);
+  const offLocale=typeof subscribeLocale==='function'?subscribeLocale(schedule):()=>{};
+  sync();
+  return ()=>{disposed=true;clearTimeout(timer);clearInterval(interval);offLocale();observer.disconnect();document.removeEventListener('visibilitychange',schedule);resources.clear();sliderStyle.remove();};
 }

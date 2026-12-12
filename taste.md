@@ -1,5 +1,9 @@
 # Release engineering conventions
 
+## 0.3.117 · Execution hosts
+
+Declare host independence per tool. Exercise allowed and rejected calls on the native registry. Keep interactive desktop results separate from simulated host routing.
+
 ## 2026-12-08 可配置通信工具
 
 - 主动外发使用显式模型工具调用和可核对回执。固定路由参数归配置，按同一份 schema 校验模型输入；配置变动后已投影的旧定义停止执行。

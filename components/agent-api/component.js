@@ -1523,7 +1523,7 @@ export function createAgentApi({
       const isolation = RUN_ISOLATION;
       return [
         {
-          name: TOOL_STATE,
+          name: TOOL_STATE, host: 'independent',
           description:
             'Read this host back as JSON and answer without executing anything: the host profile, the capability table, the authorised model, the workspace, and the tool catalog as names and a count. No model request, no tool execution, no write — this is the read half, and it is the call to make before planning a run. ' +
             'Input: {} — no parameters at all. Output: the envelope with `result = { component, root, platform, workspace, engine, catalog: { count, names }, scope, presentation, runTools, counters: { reads, dispatches, runs, modelCalls, toolCalls } }` and `profile = { kind, platform, lifecycle, engine, model: { ok, source, provider, model, code }, capabilities: [{ id, kind, state, code?, evidence, reason }] }`. ' +
@@ -1538,7 +1538,7 @@ export function createAgentApi({
           },
         },
         {
-          name: TOOL_CATALOG,
+          name: TOOL_CATALOG, host: 'independent',
           description:
             'List the tools this caller can actually reach, with their descriptions and parameter schemas. A read: it projects the registry, executes nothing and calls no model. This is the reference `tool --list`, and it is a separate call from `agent_api_state` for the same reason the reference separates them — `state` names the tools, this returns their definitions, so the cheap call stays cheap. ' +
             'Input: { detail?: "names"|"full" (default "names"), limit?: number 1-200 (default 50), offset?: number >= 0 (default 0) }. Output: the envelope with `result = { detail, scope, presentation, dispatch, not_dispatchable, total, offset, returned, truncated, tools: [{ name, description?, parameters? }] }`; `truncated` is true exactly when `offset + returned < total`, so a bounded answer never looks like a complete one. ' +

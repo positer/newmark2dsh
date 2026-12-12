@@ -307,6 +307,28 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
     };
   }
 
+  /**
+   * THE NATIVE TOOL SCOPE NEWMATE'S OWN RUNS BORROW.
+   *
+   * Not a Computer Use concern, and deliberately the same Agent: this side Agent is the one
+   * place this bundle keeps a live `execution.agent` outside any conversation, and it is created
+   * on the `standard` preset for the reason stated in `ensureAgent` — a PTC preset's root
+   * exposes nothing but `run_code`, so inheriting the desktop's default would hide every tool
+   * behind the program transport. That property is exactly what NewMate's general tools need:
+   *
+   *   - a conversation whose preset presents PTC lists only `run_code`, and
+   *   - a standalone chat (page, pet, WeChat) has no conversation and reads the host
+   *     composition, which carries no file or shell tool at all.
+   *
+   * In both cases the run was offered nothing it could execute by name. Handing it this scope
+   * gives it the host's own `pwsh`/`read`/`write` registrations with a real Agent behind them,
+   * so host policy, approvals and the sandbox decision still apply — the difference between a
+   * shell that is aligned and one that is merely listed.
+   */
+  async function hostScope() {
+    return ensureAgent();
+  }
+
   async function releaseInputs() {
     if (!agent) return;
     try {
@@ -326,6 +348,7 @@ export function createOfficialCuaBridge({ ctx, root, getModel = () => null, getM
   return {
     prepare,
     prepareWeb,
+    hostScope,
     releaseInputs,
     dispose,
     isOwnedAgent,

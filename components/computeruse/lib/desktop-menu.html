@@ -143,6 +143,20 @@
   };
   applyTheme(snapshot && typeof snapshot.dark === 'boolean' ? snapshot.dark : !document.documentElement.classList.contains('light'));
 
+  const resolveLoc = raw => (typeof raw === 'string' && raw.trim().toLowerCase().startsWith('en')) ? 'en' : 'zh';
+  const applyLocale = raw => {
+    const loc = resolveLoc(raw);
+    document.documentElement.setAttribute('lang', loc);
+    if (loc === 'en') {
+      input.placeholder = 'Say something to NewMate...';
+      input.setAttribute('aria-label', 'Quick message to NewMate');
+    } else {
+      input.placeholder = '和 NewMate 说点什么…';
+      input.setAttribute('aria-label', '快捷向 NewMate 发送消息');
+    }
+  };
+  applyLocale((snapshot && (snapshot.locale || (snapshot.htmlAttributes && snapshot.htmlAttributes.lang))) || document.documentElement.getAttribute('lang'));
+
   const measure = () => {
     const style = getComputedStyle(shell);
     const radius = parseFloat(style.borderTopLeftRadius) || (shell.classList.contains('multiline') ? 20 : 23);
@@ -177,6 +191,7 @@
 
   window.newmateSetScale = () => {};
   window.newmateSetTheme = dark => { applyTheme(Boolean(dark)); };
+  window.newmateSetLocale = loc => { applyLocale(loc); };
   window.newmateOpen = () => {
     shell.classList.remove('nudge');
     autoSize();

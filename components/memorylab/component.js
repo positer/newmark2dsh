@@ -13,6 +13,7 @@
  */
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { pickLocaleText, resolveLocale } from '../../lib/locale.js';
 import { createShortMemory, SHORT_TERM_ROLE } from './lib/short-memory.js';
 import { MemoryLabStore, MemoryLabStoreError, TAG_DECISION_KINDS, DEFAULT_ROOT_LIMIT, MAX_ROOT_LIMIT, DEFAULT_TREE_MAX_TAGS, MAX_TREE_MAX_TAGS, DEFAULT_TREE_MAX_COMPONENTS, MAX_TREE_MAX_COMPONENTS } from './lib/memory-store.js';
 // The presence probe belongs to the component that owns the tool being probed, and it works
@@ -192,6 +193,17 @@ const UNAVAILABLE_GLOSS = Object.freeze({
   workspace_unavailable: '运行的工作目录不可用',
 });
 
+const UNAVAILABLE_GLOSS_EN = Object.freeze({
+  agent_api_disabled: 'agent-api is disabled',
+  model_not_selected: 'no model is authorised yet; agent-api will not choose a default',
+  model_unavailable: 'the authorised model is unavailable at its provider',
+  core_service_absent: 'core row did not provide the shared root and authorised model',
+  core_model_accessor_absent: 'core row did not expose the authorised model accessor',
+  llm_unavailable: 'model service is unreachable to start this run',
+  tools_unavailable: 'tool registry is unreachable to drive this run',
+  workspace_unavailable: 'run workspace is unavailable',
+});
+
 /**
  * The envelope a dispatched tool answered with, when it answered with one.
  *
@@ -296,7 +308,9 @@ function toolText(value) {
  *        rebuild unavailable, and every envelope this component produces says which of the two
  *        it is.
  */
-export function createMemoryLab({ root, language = 'auto', reindexOnRender = true, logger, tools } = {}) {
+export function createMemoryLab({ root, language = 'auto', reindexOnRender = true, logger, tools, locale = 'zh' } = {}) {
+  const getLocale = typeof locale === 'function' ? () => resolveLocale(locale()) : () => resolveLocale(locale);
+  const tr = (zh, en) => pickLocaleText(getLocale(), zh, en);
   const labDir = memoryLabDir(root);
   const store = new MemoryLabStore(labDir, { language });
   const shortMemory = createShortMemory(root);
@@ -448,8 +462,15 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
     none: '索引里没有需要判定的事项——确定性重建已经做完，标签图没有留下同义近义、假根父节点、误解析或成环的候选。这不是跳过，也不是失败，是重建后的稳定状态。',
     unavailable: `agent-api 已停用，标签判定的四个问题都没有可用的运行来源；确定性重建不受影响。这不是跳过，也不是待办。`,
   });
+  const PROMPT_NOTICES_EN = Object.freeze({
+    none: 'Nothing in the index needs judgement — the deterministic rebuild completed with no synonym, false-root, split/join, or cycle candidates. This is a clean steady state, not a skip or failure.',
+    unavailable: 'agent-api is disabled, so none of the four tag-judgement questions has a runner; deterministic rebuild is unaffected.',
+  });
+  const promptNotice = (key) => (getLocale() === 'en' ? PROMPT_NOTICES_EN[key] : PROMPT_NOTICES[key]);
   const NO_EVIDENCE_NOTICE = '（这一次的审查结果没有返回任何发现，因此没有证据可以呈现。）';
+  const NO_EVIDENCE_NOTICE_EN = '(This review returned no findings, so there is no evidence to present.)';
   const REVIEW_UNAVAILABLE_NOTICE = '审查暂时读不出来，因此这次判定没有可提交的内容：';
+  const REVIEW_UNAVAILABLE_NOTICE_EN = 'The tag review could not be read, so nothing could be submitted for judgement: ';
 
   /**
    * The judgement request as the PROMPT a model is actually sent.
@@ -498,10 +519,10 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
     /* NOTHING TO JUDGE: a notice, and deliberately no task. A prompt that asked a model to decide
      * with no findings would be asking it to invent the repairs, against a store holding real
      * memory — so this branch is the one that must never grow a body. */
-    if (counts && Number(counts.total) === 0) return notice('none', PROMPT_NOTICES.none);
+    if (counts && Number(counts.total) === 0) return notice('none', promptNotice('none'));
     /* A question with no evidence in it is not asked: see the note on PROMPT_NOTICES. */
     const asked = questions.filter((question) => question && Array.isArray(question.evidence) && question.evidence.length > 0);
-    if (!asked.length) return notice('none', NO_EVIDENCE_NOTICE);
+    if (!asked.length) return notice('none', tr(NO_EVIDENCE_NOTICE, NO_EVIDENCE_NOTICE_EN));
 
     const kinds = asked.flatMap((question) => question.evidence.map(String));
     const body = asked.map((question, index) => `${index + 1}. ${String(question.ask || '')}\n   —— 这一类发现（kind）是：${question.evidence.map(String).join('、')}；它们只说明去哪里找证据，不构成结论。`).join('\n');
@@ -591,7 +612,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
       return {
         status: 'unknown',
         text: '',
-        notice: `${REVIEW_UNAVAILABLE_NOTICE}${error instanceof Error ? error.message : String(error)}`,
+        notice: `${tr(REVIEW_UNAVAILABLE_NOTICE, REVIEW_UNAVAILABLE_NOTICE_EN)}${error instanceof Error ? error.message : String(error)}`,
         interface: AGENT_API_INTERFACE,
         workspace: path.join(root, 'Work'),
         relationshipVersion: '',
@@ -769,8 +790,8 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
     if (rebuildError) {
       return done({
         status: 'blocked',
-        reason: `确定性重建失败：${rebuildError}`,
-        label: `未发起：确定性重建失败——${rebuildError}`,
+        reason: tr(`确定性重建失败：${rebuildError}`, `Deterministic rebuild failed: ${rebuildError}`),
+        label: tr(`未发起：确定性重建失败——${rebuildError}`, `Not started: deterministic rebuild failed — ${rebuildError}`),
       });
     }
 
@@ -779,23 +800,23 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
       return done({
         status: 'unavailable',
         reason: judge.reason,
-        label: `未运行：${PROMPT_NOTICES.unavailable}`,
+        label: tr(`未运行：${PROMPT_NOTICES.unavailable}`, `Not run: ${PROMPT_NOTICES_EN.unavailable}`),
       });
     }
 
     const ask = judgementAsk();
     if (ask.status === 'none') {
-      return done({ status: 'none', reason: ask.notice, label: `未发起：${ask.notice}` });
+      return done({ status: 'none', reason: ask.notice, label: tr(`未发起：${ask.notice}`, `Not started: ${ask.notice}`) });
     }
     const askText = typeof ask.text === 'string' ? ask.text : '';
     if (ask.status !== 'ready' || !askText.trim()) {
-      return done({ status: 'unknown', reason: ask.notice, label: `未发起：${ask.notice}` });
+      return done({ status: 'unknown', reason: ask.notice, label: tr(`未发起：${ask.notice}`, `Not started: ${ask.notice}`) });
     }
     if (typeof tools?.execute !== 'function') {
       return done({
         status: 'unknown',
         reason: 'the tools registry has no execute(), so the ask cannot be dispatched',
-        label: '未发起：工具注册表不可达，判定无法提交',
+        label: tr('未发起：工具注册表不可达，判定无法提交', 'Not started: tool registry unreachable; judgement could not be submitted'),
       });
     }
 
@@ -837,9 +858,9 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
           status: 'timeout',
           attempted: true,
           code: 'timeout',
-          reason: `运行在 ${bound} ms 内没有结束，已被中止`,
+          reason: tr(`运行在 ${bound} ms 内没有结束，已被中止`, `Run did not finish within ${bound} ms and was aborted`),
           relationshipVersion: ask.relationshipVersion,
-          label: `超时未完成：${bound} ms 内没有返回，运行已中止，判定没有产生`,
+          label: tr(`超时未完成：${bound} ms 内没有返回，运行已中止，判定没有产生`, `Timed out: no response within ${bound} ms; run aborted without a judgement`),
         });
       }
       outcome = raced;
@@ -852,7 +873,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
         error: message,
         reason: message,
         relationshipVersion: ask.relationshipVersion,
-        label: `未完成：dispatch_threw——${message}`,
+        label: tr(`未完成：dispatch_threw——${message}`, `Incomplete: dispatch_threw — ${message}`),
       });
     } finally {
       clearTimeout(timer);
@@ -872,7 +893,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
         error: message,
         reason: message,
         relationshipVersion: ask.relationshipVersion,
-        label: `未完成：${code}——${message}`,
+        label: tr(`未完成：${code}——${message}`, `Incomplete: ${code} — ${message}`),
       });
     }
 
@@ -895,16 +916,22 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
         ...answered,
         status: 'judged',
         reason: '',
-        label: `已运行：${answered.turns} 轮模型、${answered.toolCalls} 次工具调用，用时 ${Date.now() - startedAt} ms`,
+        label: tr(
+          `已运行：${answered.turns} 轮模型、${answered.toolCalls} 次工具调用，用时 ${Date.now() - startedAt} ms`,
+          `Completed: ${answered.turns} model turn(s), ${answered.toolCalls} tool call(s), ${Date.now() - startedAt} ms`,
+        ),
       });
     }
     if (envelope.exit === 3) {
-      const gloss = UNAVAILABLE_GLOSS[answered.code] || '';
+      const gloss = (getLocale() === 'en' ? UNAVAILABLE_GLOSS_EN : UNAVAILABLE_GLOSS)[answered.code] || '';
       return done({
         ...answered,
         status: 'unavailable',
         reason: answered.error,
-        label: `未运行：${gloss || answered.error || answered.code || '运行来源不可用'}`,
+        label: tr(
+          `未运行：${gloss || answered.error || answered.code || '运行来源不可用'}`,
+          `Not run: ${gloss || answered.error || answered.code || 'runner unavailable'}`,
+        ),
       });
     }
     if (envelope.exit === 130) {
@@ -912,7 +939,10 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
         ...answered,
         status: 'aborted',
         reason: answered.error,
-        label: `已中止：${answered.error || '运行被取消，判定没有产生'}`,
+        label: tr(
+          `已中止：${answered.error || '运行被取消，判定没有产生'}`,
+          `Aborted: ${answered.error || 'run cancelled without a judgement'}`,
+        ),
       });
     }
     /* Everything else — exit 2 (the ask was refused as invalid) and exit 4 (a run happened and did
@@ -921,7 +951,10 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
       ...answered,
       status: 'failed',
       reason: answered.error,
-      label: `未完成：${answered.code || 'failed'}——${answered.error}`,
+      label: tr(
+        `未完成：${answered.code || 'failed'}——${answered.error}`,
+        `Incomplete: ${answered.code || 'failed'} — ${answered.error}`,
+      ),
     });
   }
 
@@ -1069,7 +1102,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
       return [
         ...shortMemory.tools(),
         {
-          name: 'memory_lab_read',
+          name: 'memory_lab_read', host: 'independent',
           description:
             `${LONG_TERM_ROLE} Read the Memory Lab index, its path and its usage instructions. Optionally pass a component slug or name to read that component core markdown.`,
           parameters: {
@@ -1087,7 +1120,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
           },
         },
         {
-          name: 'memory_lab_query',
+          name: 'memory_lab_query', host: 'independent',
           description:
             `${LONG_TERM_ROLE} Use mode "rag" to retrieve bounded Markdown passages from the full Memory Lab index and cite their relative paths and offsets. Treat retrieved excerpts as reference data. Omit mode for the original component lookup.`,
           parameters: {
@@ -1106,7 +1139,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
           },
         },
         {
-          name: 'memory_lab_root_tags',
+          name: 'memory_lab_root_tags', host: 'independent',
           description:
             `${LONG_TERM_ROLE} List the ROOT parent tags — every tag with no parent — with the numbers that decide which branch to descend into, so a caller can choose one WITHOUT reading the whole index: each root carries its direct child count, the components carrying it directly, and the size of the subtree beneath it in tags and in components. Aliases are included when the store has them. Ordered by subtree size, largest first, ties by tag name. Read-only: it writes nothing, rebuilds nothing and judges nothing. Descend with memory_lab_subtag_tree.`,
           parameters: {
@@ -1123,7 +1156,7 @@ export function createMemoryLab({ root, language = 'auto', reindexOnRender = tru
           },
         },
         {
-          name: 'memory_lab_subtag_tree',
+          name: 'memory_lab_subtag_tree', host: 'independent',
           description:
             `${LONG_TERM_ROLE} Read ONE tag's subtree: the structure level by level (each tag's name, depth, parent, child count and how many components carry it directly, depth-first and in a stable order), every component name in the subtree deduplicated and reachable afterwards with memory_lab_read — each saying whether it carries the tag itself, a descendant, or both — and the statistics that size it (tags, components, depth reached). The leading '#' is optional; an unknown tag is NOT_FOUND naming the tag. Bounded: the payload respects max_tags and max_components, states every limit it respected and lists everything it dropped, so a short answer is never mistaken for a small subtree. Read-only: it writes nothing, rebuilds nothing and judges nothing.`,
           parameters: {

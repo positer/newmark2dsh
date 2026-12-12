@@ -1,5 +1,9 @@
 # Package overview
 
+## 0.3.117 · Execution hosts
+
+MemoryLab exposes four shared reads, Agent API exposes state and catalog, NewMate exposes state, and heartBeat exposes activity and goal recovery across host selections. ComputerUse skips the local overlay on remote calls. The public registry contains 37 tools. Windows interactive capture and pointer checks remain unverified for this release.
+
 ## 2026-12-08 NewMate 通信工具族
 
 - `packages/newmark-core/components/newmate/lib/communication-tools.js` 读取并验证 `config/newmate-communication.json`，投影发送工具 schema，校验模型参数，并派发指定的 ClawBot 或共享注册表后端。

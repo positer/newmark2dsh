@@ -37,6 +37,42 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    const normalizeClientLocale = value => {
+      if (typeof value !== 'string') return null;
+      const primary = value.trim().toLowerCase().split('-')[0];
+      return primary === 'en' ? 'en' : primary === 'zh' ? 'zh' : null;
+    };
+    let activeLocale = (() => {
+      if (typeof window !== 'undefined') {
+        const direct = normalizeClientLocale(window.__NEWMARK_LOCALE__)
+          || normalizeClientLocale(window.__NEWMARK_CORE__?.locale)
+          || normalizeClientLocale(window.__NEWMARK_NEWMATE__?.locale)
+          || normalizeClientLocale(window.__NEWMARK_MEMORYLAB__?.locale);
+        if (direct) return direct;
+      }
+      if (typeof document !== 'undefined') {
+        const lang = normalizeClientLocale(document.documentElement?.getAttribute?.('lang'));
+        if (lang) return lang;
+      }
+      return 'zh';
+    })();
+    const localeListeners = new Set();
+    const getLocale = () => activeLocale;
+    const subscribeLocale = listener => {
+      localeListeners.add(listener);
+      return () => localeListeners.delete(listener);
+    };
+    const setActiveLocale = value => {
+      const next = normalizeClientLocale(value);
+      if (!next || next === activeLocale) return activeLocale;
+      activeLocale = next;
+      for (const listener of [...localeListeners]) {
+        try { listener(); } catch {}
+      }
+      return activeLocale;
+    };
+    const useLocale = () => React.useSyncExternalStore(subscribeLocale, getLocale, getLocale);
+    const tr = (zh, en, locale = activeLocale) => (locale === 'en' ? en : zh);
     const NEWMATE_SLIDER_CSS = `@layer newmate-controls {
       .newmate-size-control { box-sizing:border-box; width:260px; max-width:100%; padding:12px; color:var(--dsw-alias-label-primary); font:inherit; }
       .newmate-size-heading,.newmate-size-limits { display:flex; justify-content:space-between; gap:16px; }
@@ -46,12 +82,14 @@ window.__ModuleLoader__.load({
       .newmate-size-control output { font-variant-numeric:tabular-nums; min-width:46px; text-align:right; }
     }`;
 
-    function NewMatePetMenuControl(){return h('div',{style:{display:'grid',gap:2,padding:6,minWidth:180}},h('button',{type:'button',role:'menuitem',className:'newmate-pet-action','data-newmate-action':'stop-companion',style:{textAlign:'left',padding:'10px 14px',border:0,borderRadius:7,background:'transparent',color:'inherit',font:'inherit'}},'退出伴随'),h('button',{type:'button',role:'menuitem',className:'newmate-pet-action','data-newmate-action':'settings',style:{textAlign:'left',padding:'10px 14px',border:0,borderRadius:7,background:'transparent',color:'inherit',font:'inherit'}},'打开设置'));}
-        function NewMateSizeControl({value=1,onChange,disabled=false,title='NewMate 大小'}) {
+    function NewMatePetMenuControl(){const locale=useLocale();return h('div',{style:{display:'grid',gap:2,padding:6,minWidth:180}},h('button',{type:'button',role:'menuitem',className:'newmate-pet-action','data-newmate-action':'stop-companion',style:{textAlign:'left',padding:'10px 14px',border:0,borderRadius:7,background:'transparent',color:'inherit',font:'inherit'}},tr('退出伴随','Quit Companion',locale)),h('button',{type:'button',role:'menuitem',className:'newmate-pet-action','data-newmate-action':'settings',style:{textAlign:'left',padding:'10px 14px',border:0,borderRadius:7,background:'transparent',color:'inherit',font:'inherit'}},tr('打开设置','Open Settings',locale)));}
+        function NewMateSizeControl({value=1,onChange,disabled=false,title}) {
+      const locale=useLocale();
+      const label=title||tr('NewMate 大小','NewMate Size',locale);
       const percent=Math.round(value*1000)/10;
       return h('div',{className:'newmate-size-control','data-newmate-size':''},
-        h('div',{className:'newmate-size-heading'},h('span',null,title),h('output',{'data-newmate-output':''},percent+'%')),
-        h('input',{type:'range',min:30,max:300,step:.1,value:percent,disabled,'aria-label':'NewMate 大小倍率','data-newmate-slider':'',onChange:event=>onChange?.(Number(event.target.value)/100)}),
+        h('div',{className:'newmate-size-heading'},h('span',null,label),h('output',{'data-newmate-output':''},percent+'%')),
+        h('input',{type:'range',min:30,max:300,step:.1,value:percent,disabled,'aria-label':tr('NewMate 大小倍率','NewMate Size Scale',locale),'data-newmate-slider':'',onChange:event=>onChange?.(Number(event.target.value)/100)}),
         h('div',{className:'newmate-size-limits'},h('span',null,'30%'),h('span',null,'300%')));
     }
 
@@ -114,6 +152,14 @@ window.__ModuleLoader__.load({
       }),
       footnotes: '脚注',
     });
+    const PREVIEW_MARKDOWN_LABELS_EN = Object.freeze({
+      code: Object.freeze({
+        copyLabel: 'Copy',
+        copiedLabel: 'Copied',
+        toolbarLabels: Object.freeze({ codeLabel: 'Code', wrapLabel: 'Wrap', unwrapLabel: 'Unwrap' }),
+      }),
+      footnotes: 'Footnotes',
+    });
 
     /**
      * One component body, rendered.
@@ -132,13 +178,15 @@ window.__ModuleLoader__.load({
      * widening the pane.
      */
     function PreviewBody({ text }) {
+      const locale = useLocale();
       const body = String(text == null ? '' : text);
       if (body === '') return null;
       if (MarkdownText) {
+        const LABELS = locale === 'en' ? PREVIEW_MARKDOWN_LABELS_EN : PREVIEW_MARKDOWN_LABELS;
         return h(
           'div',
           { className: 'ml-preview-doc' },
-          h(MarkdownText, { text: body, labels: PREVIEW_MARKDOWN_LABELS, variant: 'compact' }),
+          h(MarkdownText, { text: body, labels: LABELS, variant: 'compact' }),
         );
       }
       return h('pre', null, body);
@@ -960,13 +1008,14 @@ function readPageGlobals() {
      * it, and a floating seat would add a cross-panel coordinate channel for no visible gain.
      */
     const MODE_OPTIONS = [
-      { value: 'both', label: '双向' },
-      { value: 'parents', label: '父链' },
-      { value: 'children', label: '子树' },
-      { value: 'direct', label: '直接' },
+      { value: 'both', label: '双向', labelEn: 'Both' },
+      { value: 'parents', label: '父链', labelEn: 'Parents' },
+      { value: 'children', label: '子树', labelEn: 'Children' },
+      { value: 'direct', label: '直接', labelEn: 'Direct' },
     ];
 
     function ModeMenu({ value, onChange }) {
+      const locale = useLocale();
       const [open, setOpen] = React.useState(false);
       const [active, setActive] = React.useState(0);
       const rootRef = React.useRef(null);
@@ -1060,7 +1109,7 @@ function readPageGlobals() {
             },
             onKeyDown: onButtonKeyDown,
           },
-          h('span', { className: 'ml-menubtn-label' }, current.label),
+          h('span', { className: 'ml-menubtn-label' }, tr(current.label, current.labelEn, locale)),
           h('span', { className: 'ml-menubtn-caret', 'aria-hidden': 'true' }),
         ),
         open
@@ -1087,7 +1136,7 @@ function readPageGlobals() {
                     },
                     onKeyDown: onListKeyDown,
                   },
-                  h('span', { className: 'ml-menuitem-label' }, option.label),
+                  h('span', { className: 'ml-menuitem-label' }, tr(option.label, option.labelEn, locale)),
                   option.value === value ? h('span', { className: 'ml-menucheck', 'aria-hidden': 'true' }, '✓') : null,
                 ),
               ),
@@ -1551,7 +1600,9 @@ function readPageGlobals() {
         apiRef.current?.focus(id);
       }, [selection]);
 
-      const focusLabel = focusId ? `选中：${focusId.replace(/^(tag|component):/, '')}` : '未选中';
+      const locale = useLocale();
+      const focusName = focusId ? focusId.replace(/^(tag|component):/, '') : '';
+      const focusLabel = focusName ? tr(`选中：${focusName}`, `Selected: ${focusName}`, locale) : tr('未选中', 'None selected', locale);
 
       return h(
         'div',
@@ -1565,23 +1616,27 @@ function readPageGlobals() {
           h(
             'div',
             { className: 'ml-ochip' },
-            `记忆 Tag 图谱 · ${graphData.tagCount} 标签 · ${graphData.componentCount} 记忆组件 · ${focusLabel}`,
+            tr(
+              `记忆 Tag 图谱 · ${graphData.tagCount} 标签 · ${graphData.componentCount} 记忆组件 · ${focusLabel}`,
+              `Memory Tag Graph · ${graphData.tagCount} tags · ${graphData.componentCount} components · ${focusLabel}`,
+              locale,
+            ),
           ),
           h(
             'div',
             { className: 'ml-oactions' },
             h(ModeMenu, { value: mode, onChange: setMode }),
             h('span', { className: 'ml-ochip' }, `${scaleLabel}%`),
-            h('button', { className: 'ml-btn', type: 'button', onClick: () => apiRef.current?.clear() }, '取消'),
+            h('button', { className: 'ml-btn', type: 'button', onClick: () => apiRef.current?.clear() }, tr('取消', 'Clear', locale)),
             h(
               'button',
               {
                 className: 'ml-btn',
                 type: 'button',
-                title: '把总览相机移回中心与默认缩放；不动任何记忆数据',
+                title: tr('把总览相机移回中心与默认缩放；不动任何记忆数据', 'Center the overview camera at default zoom without changing any memory data', locale),
                 onClick: () => apiRef.current?.reset(),
               },
-              '视图归位',
+              tr('视图归位', 'Reset View', locale),
             ),
           ),
         ),
@@ -1597,6 +1652,7 @@ function readPageGlobals() {
     /* --------------------------------------------------------------- detail view */
 
     function DetailView({ state, selection, onSelect }) {
+      const locale = useLocale();
       const tags = state.tags;
       const components = state.components;
       const names = tagNames(tags);
@@ -1716,8 +1772,8 @@ function readPageGlobals() {
           h(
             'div',
             { className: 'ml-col' },
-            h('div', { className: 'ml-col-title' }, parents.length ? 'Parent tags' : 'Root tags'),
-            parentColumn.length === 0 ? h('div', { className: 'ml-empty' }, 'No parent tags') : null,
+            h('div', { className: 'ml-col-title' }, parents.length ? tr('父标签', 'Parent tags', locale) : tr('根标签', 'Root tags', locale)),
+            parentColumn.length === 0 ? h('div', { className: 'ml-empty' }, tr('暂无父标签', 'No parent tags', locale)) : null,
             parentColumn.map((name) =>
               h(TagButton, { key: `p-${name}`, name, selected: !parents.length && name === selectedTag }),
             ),
@@ -1725,17 +1781,17 @@ function readPageGlobals() {
           h(
             'div',
             { className: 'ml-col ml-center' },
-            h('div', { className: 'ml-col-title' }, 'Selected tag'),
-            selectedTag ? h(TagButton, { name: selectedTag, selected: true }) : h('div', { className: 'ml-empty' }, 'No tags yet'),
+            h('div', { className: 'ml-col-title' }, tr('当前标签', 'Selected tag', locale)),
+            selectedTag ? h(TagButton, { name: selectedTag, selected: true }) : h('div', { className: 'ml-empty' }, tr('暂无标签', 'No tags yet', locale)),
           ),
           h(
             'div',
             { className: 'ml-col' },
-            h('div', { className: 'ml-col-title' }, 'Child tags'),
-            children.length === 0 ? h('div', { className: 'ml-empty' }, 'No child tags') : null,
+            h('div', { className: 'ml-col-title' }, tr('子标签', 'Child tags', locale)),
+            children.length === 0 ? h('div', { className: 'ml-empty' }, tr('暂无子标签', 'No child tags', locale)) : null,
             children.map((name) => h(TagButton, { key: `c-${name}`, name, selected: false })),
-            h('div', { className: 'ml-col-title', style: { marginTop: 10 } }, 'Components'),
-            listed.length === 0 ? h('div', { className: 'ml-empty' }, 'No components in this tag') : null,
+            h('div', { className: 'ml-col-title', style: { marginTop: 10 } }, tr('组件', 'Components', locale)),
+            listed.length === 0 ? h('div', { className: 'ml-empty' }, tr('该标签下暂无组件', 'No components in this tag', locale)) : null,
             listed.map((entry) =>
               h(
                 'button',
@@ -1759,13 +1815,13 @@ function readPageGlobals() {
           h(
             'div',
             { className: 'ml-preview-head' },
-            h('div', { className: 'ml-preview-title' }, selected ? String(selected.name || selected.slug) : 'No component selected'),
+            h('div', { className: 'ml-preview-title' }, selected ? String(selected.name || selected.slug) : tr('未选择组件', 'No component selected', locale)),
             h(
               'div',
               { className: 'ml-preview-desc' },
               selected
                 ? String(selected.description || '') || `${String(selected.kind || 'file')} · ${String(selected.bytes ?? 0)} bytes`
-                : 'Select a component to read its Markdown.',
+                : tr('选择一个组件以阅读其 Markdown 内容。', 'Select a component to read its Markdown.', locale),
             ),
             selected
               ? h(
@@ -1783,6 +1839,7 @@ function readPageGlobals() {
     /* ------------------------------------------------------------ search results */
 
     function SearchBox({ state, onSelect }) {
+      const locale = useLocale();
       const [query, setQuery] = React.useState('');
       const [open, setOpen] = React.useState(false);
       const value = query.trim().toLowerCase();
@@ -1803,7 +1860,7 @@ function readPageGlobals() {
         { className: 'ml-search' },
         h('input', {
           value: query,
-          placeholder: '搜索标签或记忆组件…',
+          placeholder: tr('搜索标签或记忆组件…', 'Search tags or components...', locale),
           'aria-label': 'Search Memory Lab',
           onFocus: () => setOpen(true),
           onBlur: () => setTimeout(() => setOpen(false), 120),
@@ -1914,18 +1971,22 @@ function readPageGlobals() {
       return (Number(b?.seq) || 0) - (Number(a?.seq) || 0);
     });
     function ShortMemoryView() {
+      const locale = useLocale();
       const [data,setData]=React.useState({items:[],path:'',loading:true,error:''});
       const [,setClock]=React.useState(0);
       React.useEffect(()=>{let disposed=false;
-        fetch('/newmark-memorylab/short-memory',{cache:'no-store'}).then(async response=>{const value=await response.json();if(!response.ok||!value.ok)throw Error(value.error||'读取短期记忆失败');if(!disposed)setData({...value,loading:false,error:''});}).catch(e=>{if(!disposed)setData({items:[],path:'',loading:false,error:e.message});});
+        fetch('/newmark-memorylab/short-memory',{cache:'no-store'}).then(async response=>{const value=await response.json();if(!response.ok||!value.ok)throw Error(value.error||tr('读取短期记忆失败','Failed to read short-term memory'));if(!disposed)setData({...value,loading:false,error:''});}).catch(e=>{if(!disposed)setData({items:[],path:'',loading:false,error:e.message});});
         const timer=setInterval(()=>{if(!disposed)setClock(n=>n+1);},60000);return()=>{disposed=true;clearInterval(timer);};
       },[]);
+      const dateFmt = locale === 'en' ? { hour12: false } : { hour12: false, timeZone: 'Asia/Shanghai' };
+      const dateTag = locale === 'en' ? 'en-US' : 'zh-CN';
       return h('section',{className:'ml-short-memory',style:{padding:24,width:'100%',overflowY:'auto'}},
-        h('h3',null,'短期记忆'),h('p',null,'建议每条 100 token 内 · 默认 7 天过期 · 过期项目保留并灰显 · 最新在最上'),
-        data.loading?h('p',null,'载入中…'):data.error?h('p',{role:'alert'},data.error):!data.items.length?h('p',null,'暂无短期记忆'):h('ol',null,...shortNewestFirst(data.items).map(item=>{const expired=Date.parse(item.expiresAt)<=Date.now();return h('li',{key:item.seq,'data-expired':expired,style:{padding:'12px 0',whiteSpace:'pre-wrap',color:expired?'var(--dsw-alias-label-tertiary)':'var(--dsw-alias-label-primary)',opacity:expired?0.55:1}},h('div',null,`#${item.seq} · ${new Date(item.createdAt).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})} · ${expired?'已过期':'有效'} · 到期 ${new Date(item.expiresAt).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})}`),h('p',null,item.content));})),
-        data.path&&h('p',{className:'ml-preview-desc'},`完整文件：${data.path}`));
+        h('h3',null,tr('短期记忆','Short-term Memory',locale)),h('p',null,tr('建议每条 100 token 内 · 默认 7 天过期 · 过期项目保留并灰显 · 最新在最上','Recommended <= 100 tokens each · Expires in 7 days by default · Expired entries retained & dimmed · Newest first',locale)),
+        data.loading?h('p',null,tr('载入中…','Loading...',locale)):data.error?h('p',{role:'alert'},data.error):!data.items.length?h('p',null,tr('暂无短期记忆','No short-term memories yet',locale)):h('ol',null,...shortNewestFirst(data.items).map(item=>{const expired=Date.parse(item.expiresAt)<=Date.now();return h('li',{key:item.seq,'data-expired':expired,style:{padding:'12px 0',whiteSpace:'pre-wrap',color:expired?'var(--dsw-alias-label-tertiary)':'var(--dsw-alias-label-primary)',opacity:expired?0.55:1}},h('div',null,`#${item.seq} · ${new Date(item.createdAt).toLocaleString(dateTag,dateFmt)} · ${expired?tr('已过期','Expired',locale):tr('有效','Active',locale)} · ${tr('到期','Expires',locale)} ${new Date(item.expiresAt).toLocaleString(dateTag,dateFmt)}`),h('p',null,item.content));})),
+        data.path&&h('p',{className:'ml-preview-desc'},tr(`完整文件：${data.path}`,`File: ${data.path}`,locale)));
     }
     function MemoryLabPanel() {
+      const locale = useLocale();
       const state = useMemoryLab();
       const [view, setView] = React.useState('overview');
       const [selection, setSelection] = React.useState(null);
@@ -1944,16 +2005,20 @@ function readPageGlobals() {
        * run takes: a clause that only existed on the ready branch would be invisible for exactly
        * the minutes it exists for. */
       const judgementClause = state.reindexing
-        ? '· 正在重建并运行判定…'
+        ? tr('· 正在重建并运行判定…', '· Rebuilding and running judgement...', locale)
         : state.judgement && typeof state.judgement.label === 'string' && state.judgement.label
-          ? `· 判定${state.judgement.label}`
+          ? tr(`· 判定${state.judgement.label}`, `· Judgement: ${state.judgement.label}`, locale)
           : '';
       const storeLine =
         state.phase === 'ready'
-          ? `${tagCount} 标签 · ${componentCount} 组件 · ${state.relationshipVersion.slice(0, 12)} · 快照生成于 ${formatTime(Date.parse(state.generatedAt) || state.loadedAt)}${state.reindexError ? ` · 重建告警：${state.reindexError}` : ''}${state.refreshError ? ` · 重新读取失败：${state.refreshError}` : ''}`
+          ? tr(
+              `${tagCount} 标签 · ${componentCount} 组件 · ${state.relationshipVersion.slice(0, 12)} · 快照生成于 ${formatTime(Date.parse(state.generatedAt) || state.loadedAt)}${state.reindexError ? ` · 重建告警：${state.reindexError}` : ''}${state.refreshError ? ` · 重新读取失败：${state.refreshError}` : ''}`,
+              `${tagCount} tags · ${componentCount} components · ${state.relationshipVersion.slice(0, 12)} · Snapshot at ${formatTime(Date.parse(state.generatedAt) || state.loadedAt)}${state.reindexError ? ` · Rebuild warning: ${state.reindexError}` : ''}${state.refreshError ? ` · Reload failed: ${state.refreshError}` : ''}`,
+              locale,
+            )
           : state.phase === 'loading'
-            ? '正在载入 Memory Lab…'
-            : `Host 半侧未提供快照：${state.error}`;
+            ? tr('正在载入 Memory Lab…', 'Loading Memory Lab...', locale)
+            : tr(`Host 半侧未提供快照：${state.error}`, `Host half provided no snapshot: ${state.error}`, locale);
       const status = `${storeLine}${judgementClause ? ` ${judgementClause}` : ''}`;
 
       return h(
@@ -1975,14 +2040,14 @@ function readPageGlobals() {
             h(
               'button',
               { type: 'button', className: `ml-tab${view === 'overview' ? ' active' : ''}`, onClick: () => setView('overview') },
-              '总览',
+              tr('总览', 'Overview', locale),
             ),
             h(
               'button',
               { type: 'button', className: `ml-tab${view === 'detail' ? ' active' : ''}`, onClick: () => setView('detail') },
-              '详细',
+              tr('详细', 'Detail', locale),
             ),
-            h('button',{type:'button',className:`ml-tab${view==='short'?' active':''}`,onClick:()=>setView('short')},'短期'),
+            h('button',{type:'button',className:`ml-tab${view==='short'?' active':''}`,onClick:()=>setView('short')},tr('短期', 'Short-term', locale)),
           ),
           h(SearchBox, { state, onSelect: (next) => { setSelection(next); setView('detail'); } }),
           h('div', { className: 'ml-spacer' }),
@@ -1992,10 +2057,10 @@ function readPageGlobals() {
               type: 'button',
               className: 'ml-btn',
               disabled: state.phase === 'loading',
-              title: '重新读取 Host 半侧的记忆存储并刷新本面板（不重载外壳）',
+              title: tr('重新读取 Host 半侧的记忆存储并刷新本面板（不重载外壳）', 'Re-read the Host memory store and refresh this panel without reloading the shell', locale),
               onClick: () => loadVisualization({ reason: 'reset', source: 'host' }),
             },
-            '重置',
+            tr('重置', 'Reset', locale),
           ),
           h(
             'button',
@@ -2013,9 +2078,9 @@ function readPageGlobals() {
                * tooltip could drift from the prompt it was paraphrasing. The count is not named
                * either, for the same reason: it is a fact about the prompt, not about the
                * button. */
-              title: '重建索引：先做确定性重建，再由 Agent 判定一次。不重载外壳。',
+              title: tr('重建索引：先做确定性重建，再由 Agent 判定一次。不重载外壳。', 'Reindex: run deterministic rebuild first, then one Agent judgement pass. Does not reload the shell.', locale),
             },
-            state.reindexing ? '重建并判定中…' : '重建索引',
+            state.reindexing ? tr('重建并判定中…', 'Reindexing & Judging...', locale) : tr('重建索引', 'Reindex', locale),
           ),
         ),
         view !== 'short' && state.phase === 'ready' && componentCount === 0 && tagCount === 0
@@ -2025,11 +2090,15 @@ function readPageGlobals() {
               h(
                 'div',
                 { style: { padding: 24, maxWidth: 560 } },
-                h('div', { className: 'ml-preview-title' }, 'Memory Lab 已就绪，尚无记忆组件'),
+                h('div', { className: 'ml-preview-title' }, tr('Memory Lab 已就绪，尚无记忆组件', 'Memory Lab is ready; no memory components yet', locale)),
                 h(
                   'div',
                   { className: 'ml-preview-desc', style: { marginTop: 8 } },
-                  '当前还没有任何记忆组件。模型可通过 memory_lab_update 写入第一条持久记忆；写入完成并重建索引后，这里会显示标签图谱与组件内容。',
+                  tr(
+                    '当前还没有任何记忆组件。模型可通过 memory_lab_update 写入第一条持久记忆；写入完成并重建索引后，这里会显示标签图谱与组件内容。',
+                    'There are no memory components yet. The model can write the first persistent memory via memory_lab_update; once written and reindexed, the tag graph and component content will appear here.',
+                    locale,
+                  ),
                 ),
               ),
             )
@@ -2123,16 +2192,70 @@ function readPageGlobals() {
       // remote service at all.
       inject: ['slots'],
       apply(ctx) {
-        // Keep the optional management dependency off MemoryLab's own activation path.
+        let localeServiceBound = false;
+        const bindLocaleService = svc => {
+          if (!svc || localeServiceBound) return () => {};
+          localeServiceBound = true;
+          const read = () => {
+            try {
+              const snap = typeof svc.getLocale === 'function' ? svc.getLocale() : typeof svc.getSnapshot === 'function' ? svc.getSnapshot() : null;
+              if (snap?.active) setActiveLocale(snap.active);
+            } catch {}
+          };
+          read();
+          const off = typeof svc.subscribe === 'function' ? svc.subscribe(read) : () => {};
+          return () => { localeServiceBound = false; try { off?.(); } catch {} };
+        };
+        const immediateLocale = ctx.get?.('locale') || ctx.locale;
+        if (immediateLocale) {
+          const disposeImmediate = bindLocaleService(immediateLocale);
+          ctx.effect?.(() => disposeImmediate, 'newmark-core-locale-immediate');
+        }
+        if (typeof ctx.on === 'function') {
+          ctx.effect?.(() => ctx.on('locale/change', snap => {
+            if (snap?.active) setActiveLocale(snap.active);
+          }), 'newmark-core-locale-event');
+        }
+        // Keep the optional management and locale dependencies off MemoryLab's own activation path.
         let coreUpdateManager = null;
-        if (typeof ctx.plugin === 'function') ctx.plugin({
-          name: 'newmark-core-update-client',
-          inject: ['remote', 'remote.pluginManager'],
-          apply(child) {
-            coreUpdateManager = child.remote.pluginManager;
-            child.effect(() => () => { coreUpdateManager = null; }, 'newmark-core-update-manager');
-          },
-        });
+        if (typeof ctx.plugin === 'function') {
+          ctx.plugin({
+            name: 'newmark-core-update-client',
+            inject: ['remote', 'remote.pluginManager'],
+            apply(child) {
+              coreUpdateManager = child?.remote?.pluginManager ?? null;
+              child?.effect?.(() => () => { coreUpdateManager = null; }, 'newmark-core-update-manager');
+            },
+          });
+          ctx.plugin({
+            name: 'newmark-core-locale-client',
+            inject: ['locale'],
+            apply(child) {
+              const svc = child?.locale || child?.get?.('locale');
+              if (!svc) return;
+              const dispose = bindLocaleService(svc);
+              if (typeof child.effect === 'function') child.effect(() => dispose, 'newmark-core-locale-sub');
+            },
+          });
+        }
+        ctx.effect(() => {
+          if (typeof MutationObserver !== 'function' || !document?.body?.appendChild) return () => {};
+          let disposed = false, lastSent = '';
+          const pushLocale = () => {
+            if (disposed) return;
+            const current = getLocale();
+            if (current === lastSent) return;
+            lastSent = current;
+            fetch('/newmark-newmate', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' },
+              body: JSON.stringify({ action: 'locale', locale: current }),
+            }).catch(() => {});
+          };
+          pushLocale();
+          const off = subscribeLocale(pushLocale);
+          return () => { disposed = true; off(); };
+        }, 'newmark-core-locale-host-sync');
         ctx.effect(() => {
           if(typeof document==='undefined' || typeof document.createElement!=='function' || (window.__NEWMARK_CORE__?.platform||document.documentElement?.getAttribute?.('data-platform'))!=='win32') return ()=>{};
           let disposed=false, stop=()=>{}, activeToken='', polling=false;
@@ -2148,7 +2271,7 @@ function readPageGlobals() {
               if(disposed||connection.token===activeToken)return;
               const module=await import(connection.client);if(disposed)return;
               stop();stop=module.startDshMenuThemeBridge({React,createRoot:require('react-dom/client').createRoot,
-                Menu:require('@deepseek-ai/dsh-client-ui-primitives').Menu,connection,renderSlider:NewMatePetMenuControl,sliderCss:NEWMATE_SLIDER_CSS+'.newmate-pet-action:hover,.newmate-pet-action:focus-visible{background:var(--dsw-alias-interactive-bg-hover)!important;outline:0;}'});activeToken=connection.token;
+                Menu:require('@deepseek-ai/dsh-client-ui-primitives').Menu,connection,renderSlider:NewMatePetMenuControl,getLocale,subscribeLocale,sliderCss:NEWMATE_SLIDER_CSS+'.newmate-pet-action:hover,.newmate-pet-action:focus-visible{background:var(--dsw-alias-interactive-bg-hover)!important;outline:0;}'});activeToken=connection.token;
             } catch(error) { if(!disposed) console.warn('NewMate menu bridge:',error.message); }
             finally {polling=false;}
           };
@@ -2211,7 +2334,7 @@ function readPageGlobals() {
             for(const definition of definitions){const entry=entries.find(e=>e.options?.key===definition.id);if(entry?.component)return{definition,entry};}
           }
           async function openMateFile(file,id){
-            const request=async action=>{const r=await fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action,id,path:file.path})});const body=await r.json();if(!r.ok||!body.ok)throw Error(body.error||'文件定位失败');return body;};
+            const request=async action=>{const r=await fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action,id,path:file.path})});const body=await r.json();if(!r.ok||!body.ok)throw Error(body.error||tr('文件定位失败','Failed to locate file'));return body;};
             const target=await request('file-target'),native=nativeDocumentEntry(target.path);
             if(!native){await request('reveal-file');return;}
             const reveal=()=>request('reveal-file');
@@ -2225,9 +2348,10 @@ function readPageGlobals() {
             constructor(props){super(props);this.state={failed:false};}
             static getDerivedStateFromError(){return{failed:true};}
             componentDidCatch(error){console.debug('[newmate] registered document renderer failed:',error?.message);Promise.resolve(this.props.reveal()).catch(()=>{});}
-            render(){return this.state.failed?h('div',{role:'alert'},'当前原生预览不可用。',h('button',{onClick:()=>this.props.reveal()},'在文件管理器定位')):this.props.children;}
+            render(){return this.state.failed?h('div',{role:'alert'},tr('当前原生预览不可用。','Native preview is unavailable.'),h('button',{onClick:()=>this.props.reveal()},tr('在文件管理器定位','Reveal in File Manager'))):this.props.children;}
           }:({children})=>children;
           function NewMateNativeDocument({file,reveal}){
+            const locale=useLocale();
             const native=nativeDocumentEntry(file.path),scope=React.useRef('newmate-document-'+Math.random().toString(36).slice(2));
             const life=React.useMemo(()=>new AbortController(),[file.path,file.version]);
             React.useEffect(()=>()=>life.abort(),[life]);
@@ -2240,46 +2364,50 @@ function readPageGlobals() {
               const tab={id,contentId:address,navigation:{params:{}},signal:life.signal};
               const emptySnapshot={};
               const useStore=selector=>{const value=React.useSyncExternalStore(store?.subscribe||(()=>()=>{}),store?.getSnapshot||(()=>emptySnapshot),store?.getSnapshot||(()=>emptySnapshot));return typeof selector==='function'?selector(value):value;};
-              return{entry,props:{...injected,content,resourceAddress:address,wrap:false,actions,useStore,useTabInfo:()=>({tab}),useResource:()=>({phase:'ready',value:{absolutePath:file.path,version:file.version}}),useInteractivePreview:selector=>typeof selector==='function'?selector(false):false,retainTab:()=>{},readRelated:async()=>({ok:false,error:{code:'UNAVAILABLE',message:'仅展示当前已引用的文件'}}),addResource:()=>{},setResources:()=>{},scrollportRef:()=>{},t:entry.locale?ctx.get?.('locale')?.bind?.(entry.locale):key=>key}};
+              return{entry,props:{...injected,content,resourceAddress:address,wrap:false,actions,useStore,useTabInfo:()=>({tab}),useResource:()=>({phase:'ready',value:{absolutePath:file.path,version:file.version}}),useInteractivePreview:selector=>typeof selector==='function'?selector(false):false,retainTab:()=>{},readRelated:async()=>({ok:false,error:{code:'UNAVAILABLE',message:tr('仅展示当前已引用的文件','Only currently referenced files are shown')}}),addResource:()=>{},setResources:()=>{},scrollportRef:()=>{},t:entry.locale?ctx.get?.('locale')?.bind?.(entry.locale):key=>key}};
             },[file.path,file.version,native?.definition?.id,native?.entry]);
             React.useEffect(()=>()=>binding?.props.actions.forget?.(scope.current),[binding]);
-            if(!binding)return h('button',{onClick:reveal},'在文件管理器定位');
+            if(!binding)return h('button',{onClick:reveal},tr('在文件管理器定位','Reveal in File Manager',locale));
             return h(NativeDocumentBoundary,{key:file.path+file.version,reveal},h(binding.entry.component,binding.props));
           }
           function NewMateInteractive({html,index}){
+            const locale=useLocale();
             const [expanded,setExpanded]=React.useState(false),[sourceOpen,setSourceOpen]=React.useState(false);
             const srcDoc=React.useMemo(()=>expanded?matePreviewDocument(html):null,[expanded,html]);
             function togglePreview(){
               if(expanded)setSourceOpen(false);
               setExpanded(!expanded);
             }
-            return h('section',{className:'nm-inline-ui','aria-label':'交互回复 '+(index+1)},
+            return h('section',{className:'nm-inline-ui','aria-label':tr('交互回复 ','Interactive reply ',locale)+(index+1)},
               h('div',{className:'nm-inline-toolbar'},
-                h('span',null,'交互页面'),
-                h('button',{onClick:togglePreview,'aria-expanded':expanded},expanded?'收起':'展开'),
-                h('button',{onClick:()=>setSourceOpen(v=>!v),'aria-expanded':sourceOpen},sourceOpen?'隐藏源码':'源码'),
-                h('button',{onClick:()=>navigator.clipboard?.writeText(html)},'复制代码')),
+                h('span',null,tr('交互页面','Interactive Page',locale)),
+                h('button',{onClick:togglePreview,'aria-expanded':expanded},expanded?tr('收起','Collapse',locale):tr('展开','Expand',locale)),
+                h('button',{onClick:()=>setSourceOpen(v=>!v),'aria-expanded':sourceOpen},sourceOpen?tr('隐藏源码','Hide Source',locale):tr('源码','Source',locale)),
+                h('button',{onClick:()=>navigator.clipboard?.writeText(html)},tr('复制代码','Copy Code',locale))),
               // Removing the frame destroys its browsing context and stops scripts, timers and drawing.
-              expanded&&h('iframe',{title:'NewMate 交互回复 '+(index+1),sandbox:'allow-scripts',referrerPolicy:'no-referrer',srcDoc,style:{height:'70vh',width:'100%',border:0,display:'block',background:'white'}}),
+              expanded&&h('iframe',{title:tr('NewMate 交互回复 ','NewMate Interactive Reply ',locale)+(index+1),sandbox:'allow-scripts',referrerPolicy:'no-referrer',srcDoc,style:{height:'70vh',width:'100%',border:0,display:'block',background:'white'}}),
               sourceOpen&&h('pre',null,html));
           }
           function NewMateReply({message}){
+            const locale=useLocale();
             const [fileError,setFileError]=React.useState('');
             const openFile=file=>{setFileError('');openMateFile(file,message.id).catch(error=>setFileError(error.message));};
             const text=message.text||'',artifacts=[...text.matchAll(/^\x60{3}html[^\n]*\n([\s\S]*?)^\x60{3}\s*$/gim)].slice(0,8),files=mateFileLinks(text);
             let prose=text;for(const a of artifacts)prose=prose.replace(a[0],'');
             const show=detail=>window.dispatchEvent(new CustomEvent('newmark-newmate-preview',{detail}));
             if(NewMateMarkdown)prose=prose.replace(/\[([^\]]+)\]\((?:<([^>]+)>|([^\s)]+))\)/g,match=>mateFileLinks(match).length?'`'+mateFileLinks(match)[0].label.replaceAll('`','')+'`':match);
-            const fileMentions={resolve:value=>{const file=files.find(f=>f.label===value||f.path===value);return file?{title:file.path,label:'打开文件 '+file.label,open:()=>openFile(file)}:undefined;}};
-            return h(React.Fragment,null,h('div',{className:'nm-reply-body'},NewMateMarkdown?h(NewMateMarkdown,{text:prose,labels:newMateMarkdownLabels,fileMentions}):prose),fileError&&h('p',{role:'alert'},fileError),
+            const fileMentions={resolve:value=>{const file=files.find(f=>f.label===value||f.path===value);return file?{title:file.path,label:tr('打开文件 ','Open file ',locale)+file.label,open:()=>openFile(file)}:undefined;}};
+            const mdLabels=locale==='en'?NEWMATE_MARKDOWN_LABELS_EN:newMateMarkdownLabels;
+            return h(React.Fragment,null,h('div',{className:'nm-reply-body'},NewMateMarkdown?h(NewMateMarkdown,{text:prose,labels:mdLabels,fileMentions}):prose),fileError&&h('p',{role:'alert'},fileError),
               !NewMateMarkdown&&files.length>0&&h('div',{className:'nm-file-links'},...files.map((file,i)=>h('button',{key:i,className:'nm-file-link',title:file.path,onClick:()=>openFile(file)},'↗ '+file.label))),
               ...artifacts.map((a,i)=>h(NewMateInteractive,{key:i,html:a[1],index:i})));
           }
-          const newMateMarkdownLabels={code:{copyLabel:'复制',copiedLabel:'已复制'},footnotes:'注释'};
+          const newMateMarkdownLabels=Object.freeze({code:Object.freeze({copyLabel:'复制',copiedLabel:'已复制'}),footnotes:'注释'});
+          const NEWMATE_MARKDOWN_LABELS_EN=Object.freeze({code:Object.freeze({copyLabel:'Copy',copiedLabel:'Copied'}),footnotes:'Footnotes'});
           function NewMateIcon(props){const size=typeof props?.size==='number'?props.size:18;return h('span',{style:{width:size,height:size,display:'inline-flex',alignItems:'center',justifyContent:'center',overflow:'hidden',flexShrink:0,opacity:.84},'aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',width:Math.round(size*1.15),height:size,style:{display:'block',objectFit:'contain',transform:'scale(1.65) scaleX(-1)',filter:'grayscale(1)'}}));}
           const NEWMATE_CHAT_CSS = `
             .nm-todo{position:absolute;z-index:12;right:0;top:0;bottom:0;width:min(460px,100%);display:flex;flex-direction:column;background:var(--dsw-alias-bg-base, Canvas);border-left:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));box-shadow:-12px 0 36px #0002}.nm-todo>header{display:flex;align-items:center;justify-content:space-between;padding:20px 22px;border-bottom:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-todo header strong{font-size:16px}.nm-todo header p,.nm-todo-hint{font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));margin:5px 0 0}.nm-todo-scroll{overflow:auto;padding:20px 22px}.nm-todo-form{display:grid;gap:14px;padding-bottom:18px}.nm-todo-form label{display:grid;gap:7px;font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-todo-form input,.nm-todo-form textarea,.nm-todo-form select{width:100%;padding:10px 12px;background:var(--nm-surface);border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:10px;color:var(--dsw-alias-label-primary, CanvasText)}.nm-todo-form textarea{resize:vertical;line-height:1.6}.nm-todo-form>button{justify-self:end}.nm-todo-form input[type=datetime-local]{color-scheme:var(--nm-color-scheme,normal)}.nm-todo-list{margin-top:22px}.nm-todo-item{padding:16px 0;border-top:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-todo-meta{display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-todo-item p{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;line-height:1.7}.nm-todo-item button{font-size:12px;padding:4px 0}.nm-todo-item[data-status=cancelled],.nm-todo-item[data-status=delivered]{opacity:.6}.nm-todo-item small{display:block;color:var(--dsw-alias-state-error-primary, CanvasText)}.nm-todo-empty{font-size:13px;line-height:1.8;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}@media(max-width:620px){.nm-header{flex-wrap:wrap}.nm-header-actions{margin-left:auto}}
-            .nm-page .nm-reply-body{white-space:normal}.nm-page .nm-reply-body .md-code-block{isolation:isolate}.nm-page .nm-reply-body .md-code-block>:first-child:not(:has(pre)){position:static;z-index:auto;margin-block:0}.nm-page .nm-reply-body code:has(>button[aria-label^="打开文件 "]){background:transparent;border:0;border-radius:0;padding:0;font:inherit;box-shadow:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "]{display:inline;padding:0;border:0;border-radius:0;background:transparent;font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;box-shadow:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "] svg{display:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "]:hover{background:transparent;text-decoration-thickness:2px}
+            .nm-page .nm-reply-body{white-space:normal}.nm-page .nm-reply-body .md-code-block{isolation:isolate}.nm-page .nm-reply-body .md-code-block>:first-child:not(:has(pre)){position:static;z-index:auto;margin-block:0}.nm-page .nm-reply-body code:has(>button[aria-label^="打开文件 "]),.nm-page .nm-reply-body code:has(>button[aria-label^="Open file "]){background:transparent;border:0;border-radius:0;padding:0;font:inherit;box-shadow:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "],.nm-page .nm-reply-body button[aria-label^="Open file "]{display:inline;padding:0;border:0;border-radius:0;background:transparent;font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;box-shadow:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "] svg,.nm-page .nm-reply-body button[aria-label^="Open file "] svg{display:none}.nm-page .nm-reply-body button[aria-label^="打开文件 "]:hover,.nm-page .nm-reply-body button[aria-label^="Open file "]:hover{background:transparent;text-decoration-thickness:2px}
             .nm-inline-ui{margin:14px 0;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:12px;overflow:hidden;background:var(--nm-surface)}.nm-inline-toolbar{display:flex;align-items:center;gap:6px;padding:8px 12px;font-size:12px}.nm-inline-toolbar>span{flex:1;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-inline-ui pre{margin:0;padding:14px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px/1.6 monospace}.nm-native-document{flex:1;min-height:0;overflow:auto;padding:12px;position:relative}.nm-file-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.nm-page .nm-file-link{border:0;border-radius:0;background:transparent;font-weight:600;color:var(--dsw-alias-brand-primary, LinkText);text-decoration:underline;text-align:left;padding:4px 0}.nm-artifact{display:flex;align-items:center;gap:12px;padding:14px 16px;margin:14px 0;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:12px;background:var(--nm-surface)}.nm-artifact div{flex:1}.nm-artifact p{font-size:12px;margin:4px 0;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-preview{position:absolute;z-index:10;right:0;top:0;bottom:0;width:min(55%,820px);min-width:min(360px,100%);display:flex;flex-direction:column;background:var(--dsw-alias-bg-base, Canvas);border-left:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));box-shadow:-10px 0 30px #0002}.nm-preview.expanded{width:100%;min-width:0}.nm-preview header{display:flex;gap:6px;align-items:center;padding:14px;border-bottom:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-preview header strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm-preview iframe{width:100%;flex:1;min-height:0;border:0;background:white}.nm-preview pre{margin:0;padding:18px;overflow:auto;flex:1;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 monospace}.nm-preview-path{padding:8px 16px;font-size:11px;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}
             .nm-page{--nm-surface:color-mix(in srgb,var(--dsw-alias-label-primary,CanvasText) 6%,var(--dsw-alias-bg-layer-1,Canvas));height:100%;width:100%;min-height:0;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);background:var(--dsw-alias-bg-base, Canvas);color:var(--dsw-alias-label-primary, CanvasText);font:inherit;font-size:14px;position:relative}
             .nm-page *{box-sizing:border-box}.nm-page button,.nm-page input,.nm-page textarea{font:inherit;color:inherit}.nm-page button{cursor:pointer;transition:background .15s,opacity .15s;border:1px solid transparent;border-radius:9px;background:transparent;padding:8px 12px}.nm-page button:where(:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover, var(--nm-surface))}.nm-page button:focus-visible,.nm-page textarea:focus-visible,.nm-page input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, LinkText);outline-offset:2px}.nm-page button:disabled{opacity:.45;cursor:default}
@@ -2339,7 +2467,7 @@ function readPageGlobals() {
           }
 
           function NewMatePanel() {
-
+            const locale = useLocale();
             const [preview,setPreview]=React.useState(null),[previewExpanded,setPreviewExpanded]=React.useState(false),[previewSource,setPreviewSource]=React.useState(false);
             const previewRequest=React.useRef(0);
             React.useEffect(()=>{const open=e=>{const value=e.detail;if(!value?.file)return;setTodoOpen(false);setPreviewExpanded(false);setPreviewSource(false);setPreview(value);};window.addEventListener('newmark-newmate-preview',open);return()=>window.removeEventListener('newmark-newmate-preview',open);},[]);
@@ -2358,23 +2486,22 @@ function readPageGlobals() {
 
             const [todoOpen,setTodoOpen]=React.useState(false), [todoRepeat,setTodoRepeat]=React.useState('none'), [todoEvery,setTodoEvery]=React.useState(1), [todoDays,setTodoDays]=React.useState([]),[todoContent,setTodoContent]=React.useState(''),[todoTime,setTodoTime]=React.useState(''),[todoMode,setTodoMode]=React.useState('conversation');
             const [wechatOpen,setWechatOpen]=React.useState(false);
-            const language = window.document?.documentElement?.lang?.toLowerCase().split('-')[0];
             const subtitle = state.settings.companion
-              ? newMateGreeting(new Date(), language)
-              : language === 'en' ? 'With you through MemoryLab memory' : '由 MemoryLab 记忆陪伴你';
+              ? newMateGreeting(new Date(), locale)
+              : tr('由 MemoryLab 记忆陪伴你', 'With you through MemoryLab memory', locale);
             const feed=React.useRef(null),feedContent=React.useRef(null),follow=React.useRef(true),anchorScroll=React.useRef(null),drafts=React.useRef(window.__NEWMARK_NEWMATE_DRAFTS__||= {}),revision=React.useRef(0);
             const readerClient=React.useRef(`newmate-page-${Math.random().toString(36).slice(2)}`),readerSequence=React.useRef(0);
             const sourceLookup=React.useMemo(()=>{
               const defaults=[
-                {id:'proactive_self_activation',label:'主动自激活',kind:'automatic',displayInPage:false,aliases:['self_activation','forced_proactive','measurement','proactive','auto']},
-                {id:'chat_input',label:'聊天输入',kind:'user',displayInPage:true,aliases:['page','web','chat','user_chat','ui']},
-                {id:'wechat_clawbot',label:'微信 ClawBot',kind:'user',displayInPage:true,aliases:['wechat','clawbot','wechat-clawbot','wx']},
+                {id:'proactive_self_activation',label:'主动自激活',labelEn:'Proactive Activation',kind:'automatic',displayInPage:false,aliases:['self_activation','forced_proactive','measurement','proactive','auto']},
+                {id:'chat_input',label:'聊天输入',labelEn:'Chat Input',kind:'user',displayInPage:true,aliases:['page','web','chat','user_chat','ui']},
+                {id:'wechat_clawbot',label:'微信 ClawBot',labelEn:'WeChat ClawBot',kind:'user',displayInPage:true,aliases:['wechat','clawbot','wechat-clawbot','wx']},
               ];
               const map=new Map(),aliases=new Map();
               for(const item of [...defaults,...(Array.isArray(state.messageSources?.sources)?state.messageSources.sources:[])]){
                 if(!item?.id)continue;
                 const id=String(item.id).toLowerCase();
-                const entry={id,label:String(item.label||id),kind:item.kind||'user',displayInPage:typeof item.displayInPage==='boolean'?item.displayInPage:(item.kind!=='automatic')};
+                const entry={id,label:String(item.label||id),labelEn:String(item.labelEn||item.label||id),kind:item.kind||'user',displayInPage:typeof item.displayInPage==='boolean'?item.displayInPage:(item.kind!=='automatic')};
                 map.set(id,entry);
                 if(Array.isArray(item.aliases))for(const a of item.aliases){if(a)aliases.set(String(a).toLowerCase(),id);}
               }
@@ -2394,7 +2521,7 @@ function readPageGlobals() {
               if(canonical&&sourceLookup.map.has(canonical)){
                 const entry=sourceLookup.map.get(canonical);
                 if(entry.displayInPage===false||entry.kind==='automatic')return null;
-                return{id:entry.id,label:entry.label};
+                return{id:entry.id,label:locale==='en'?entry.labelEn:entry.label};
               }
               if(srcObj&&(srcObj.displayInPage===false||srcObj.kind==='automatic'))return null;
               const fallbackLabel=String(message.sourceLabel||(srcObj?srcObj.label:'')||'').trim()||key;
@@ -2448,22 +2575,35 @@ function readPageGlobals() {
             /** The three kinds of tool NewMate uses, as the short verb the page shows. */
             function toolAction(tool) {
               const name=String(tool||'');
+              if (locale==='en') {
+                if (/^memory_lab_/.test(name)||/^shortMemory_/.test(name)) return 'checking memory';
+                if (name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return 'controlling desktop';
+                if (name==='newmate_ask') return 'asking user';
+                if (name==='newmate_shell') return 'running a command';
+                return 'running tool';
+              }
               if (/^memory_lab_/.test(name)||/^shortMemory_/.test(name)) return '查看记忆';
               if (name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return '控制电脑';
               if (name==='newmate_ask') return '询问用户';
+              if (name==='newmate_shell') return '运行命令';
               return '调用工具';
             }
             /** The one-line live state of the agent loop, in the user-facing short form. */
             /** 微信通道的一句话状态；按钮文案只由连接状态决定。 */
             function loopStatusLine(loop, now = Date.now()) {
-              if (!loop?.running) return 'NewMate 正在回复 · 可继续输入引导';
-              const phases={starting:'正在准备',model:'正在思考',finishing:'正在收尾',releasing:'正在释放桌面接管'};
-              const action=loop.phase==='tool'&&loop.currentTool?(loop.currentTool==='newmate_search'?'正在进行搜索':'正在'+toolAction(loop.currentTool)):(phases[loop.phase]||'正在工作');
+              if (!loop?.running) return tr('NewMate 正在回复 · 可继续输入引导', 'NewMate is replying · you can send guidance', locale);
+              const phases=locale==='en'
+                ? {starting:'Preparing',model:'Thinking',finishing:'Finishing',releasing:'Releasing desktop control'}
+                : {starting:'正在准备',model:'正在思考',finishing:'正在收尾',releasing:'正在释放桌面接管'};
+              const action=locale==='en'
+                ? (loop.phase==='tool'&&loop.currentTool?(loop.currentTool==='newmate_search'?'Searching the web':'Running: '+toolAction(loop.currentTool)):(phases[loop.phase]||'Working'))
+                : (loop.phase==='tool'&&loop.currentTool?(loop.currentTool==='newmate_search'?'正在进行搜索':'正在'+toolAction(loop.currentTool)):(phases[loop.phase]||'正在工作'));
               // Elapsed time is derived from the run's start with the LOCAL clock, not from the last polled snapshot:
               // a server elapsedMs only moves when the page polls, which is what made the seconds jump and accelerate.
               const elapsed=loop.startedAt?Math.max(0,now-loop.startedAt):Math.max(0,Number(loop.elapsedMs)||0);
               const seconds=Math.floor(elapsed/1000);
-              return [action,loop.turns?'第 '+loop.turns+' 轮':'',seconds?seconds+'s':''].filter(Boolean).join(' · ');
+              const turnText=loop.turns?(locale==='en'?'Turn '+loop.turns:'第 '+loop.turns+' 轮'):'';
+              return [action,turnText,seconds?seconds+'s':''].filter(Boolean).join(' · ');
             }
             /**
              * The status line owns its own 250 ms clock, so seconds tick smoothly even though the loop
@@ -2472,7 +2612,7 @@ function readPageGlobals() {
             function LiveStatus({loop,question}) {
               const [now,setNow]=React.useState(()=>Date.now());
               React.useEffect(()=>{ if(!loop?.running) return undefined; const timer=setInterval(()=>setNow(Date.now()),250); return ()=>clearInterval(timer); },[loop?.running]);
-              return h('p',{className:'nm-pending'+(loop?.running?' nm-live':''),role:'status'},question?'等你选择 · 第 '+(loop?.turns||1)+' 轮':loopStatusLine(loop,now));
+              return h('p',{className:'nm-pending'+(loop?.running?' nm-live':''),role:'status'},question?tr('等你选择 · 第 '+(loop?.turns||1)+' 轮','Waiting for your choice · Turn '+(loop?.turns||1),locale):loopStatusLine(loop,now));
             }
             /**
              * The LATEST live state only: the current thought tail while the model is thinking, or
@@ -2496,24 +2636,24 @@ function readPageGlobals() {
               if(!question) return null;
               const waiting=answering===question.id;
               const answer=payload=>{ if(waiting) return; setAnswering(question.id); setError(''); post({action:'answer-question',id:question.id,...payload}).catch(e=>setError(e.message)).finally(()=>setAnswering(null)); };
-              return h('section',{className:'nm-question',role:question.approval?'dialog':'group','aria-modal':question.approval||undefined,'aria-label':'NewMate 询问'},
+              return h('section',{className:'nm-question',role:question.approval?'dialog':'group','aria-modal':question.approval||undefined,'aria-label':tr('NewMate 询问','NewMate Question',locale)},
                 h('p',{className:'nm-question-text'},question.question),
                 ...(question.options||[]).map(option=>h('button',{key:option.label,type:'button',className:'nm-option',disabled:waiting,onClick:()=>answer({label:option.label})},
                   h('span',{className:'nm-option-label'},option.label),
                   option.description?h('span',{className:'nm-option-desc'},option.description):null)),
                 question.allowsManual!==false&&h('form',{className:'nm-question-manual',onSubmit:e=>{e.preventDefault();const text=e.currentTarget.elements.answer.value.trim();if(text)answer({text});}},
-                  h('input',{name:'answer',type:'text',maxLength:2000,placeholder:'或直接输入回答','aria-label':'直接输入回答'}),
-                  h('button',{type:'submit',disabled:waiting},waiting?'提交中…':'提交')));
+                  h('input',{name:'answer',type:'text',maxLength:2000,placeholder:tr('或直接输入回答','Or enter an answer directly',locale),'aria-label':tr('直接输入回答','Enter an answer directly',locale)}),
+                  h('button',{type:'submit',disabled:waiting},waiting?tr('提交中…','Submitting...',locale):tr('提交','Submit',locale))));
             }
             async function refresh() {
               const token=++revision.current;
               const response = await fetch('/newmark-newmate', { cache: 'no-store' });
-              const value = await response.json(); if (!response.ok || !value.ok) throw Error(value.error || '读取失败'); if(token===revision.current)setState(value);
+              const value = await response.json(); if (!response.ok || !value.ok) throw Error(value.error || tr('读取失败','Failed to load')); if(token===revision.current)setState(value);
             }
             React.useEffect(() => { let disposed = false;
-              const read = async () => { const token=++revision.current;try { const response = await fetch('/newmark-newmate', {cache:'no-store'}); const value = await response.json(); if (!disposed&&token===revision.current) { if (!response.ok || !value.ok) setError(value.error || '读取失败'); else setState(value); } } catch(e) { if (!disposed) setError(e.message); } };
+              const read = async () => { const token=++revision.current;try { const response = await fetch('/newmark-newmate', {cache:'no-store'}); const value = await response.json(); if (!disposed&&token===revision.current) { if (!response.ok || !value.ok) setError(value.error || tr('读取失败','Failed to load')); else setState(value); } } catch(e) { if (!disposed) setError(e.message); } };
               read(); const timer = setInterval(read, 2000); return () => { disposed = true; clearInterval(timer); };
-            }, [state.agentLoop?.running]);
+            }, [state.agentLoop?.running, locale]);
             React.useEffect(() => {
               if (!state.agentLoop?.running) return undefined;
               let disposed = false;
@@ -2557,9 +2697,9 @@ function readPageGlobals() {
               const timer=setInterval(mark,5000);
               return()=>{clearInterval(timer);window.removeEventListener('focus',mark);window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',mark);publish(false);};
             },[threadId,settingsView]);
-            async function post(input) { const r = await fetch('/newmark-newmate', { method:'POST', headers:{'content-type':'application/json','x-newmark-newmate':'1'}, body:JSON.stringify(input) }); const v = await r.json(); if (!r.ok || !v.ok) throw Error(v.error || '提交失败'); await refresh(); }
+            async function post(input) { const r = await fetch('/newmark-newmate', { method:'POST', headers:{'content-type':'application/json','x-newmark-newmate':'1'}, body:JSON.stringify(input) }); const v = await r.json(); if (!r.ok || !v.ok) throw Error(v.error || tr('提交失败','Submit failed')); await refresh(); }
             async function act(input){if(busy)return;setBusy(true);setError('');try{await post(input);}catch(e){setError(e.message);}finally{setBusy(false);}}
-            async function attach(list){const picked=[...(list||[])];if(!picked.length)return;setUploading(true);setError('');try{for(const item of picked){const response=await fetch('/newmark-newmate/upload',{method:'POST',headers:{'content-type':'application/octet-stream','x-newmark-newmate':'1','x-newmate-filename':encodeURIComponent(item.name||'file.bin')},body:item});const value=await response.json();if(!response.ok||!value.ok)throw Error(value.error||('上传失败：'+(item.name||'文件')));setFiles(current=>[...current,value.attachment].slice(0,8));}}catch(e){setError(e.message);}finally{setUploading(false);}}
+            async function attach(list){const picked=[...(list||[])];if(!picked.length)return;setUploading(true);setError('');try{for(const item of picked){const response=await fetch('/newmark-newmate/upload',{method:'POST',headers:{'content-type':'application/octet-stream','x-newmark-newmate':'1','x-newmate-filename':encodeURIComponent(item.name||'file.bin')},body:item});const value=await response.json();if(!response.ok||!value.ok)throw Error(value.error||(tr('上传失败：','Upload failed: ')+(item.name||tr('文件','file'))));setFiles(current=>[...current,value.attachment].slice(0,8));}}catch(e){setError(e.message);}finally{setUploading(false);}}
             async function send(e){
               e?.preventDefault?.();
               if((!text.trim()&&!files.length)||sending||!threadId)return;
@@ -2573,7 +2713,7 @@ function readPageGlobals() {
               try{
                 const r=await fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:'chat',text:message,threadId,attachments:attached.length?attached:undefined})});
                 const v=await r.json();
-                if(!r.ok||!v.ok)throw Error(v.error||'提交失败');
+                if(!r.ok||!v.ok)throw Error(v.error||tr('提交失败','Submit failed'));
                 ++revision.current;
                 setState(current=>{
                   const serverMsg=v.message||{...optimisticMsg,id:v.inputId||optimisticId,steerTaskId:v.id};
@@ -2593,11 +2733,27 @@ function readPageGlobals() {
                 setSending(false);
               }
             }
-            const toggle=h('button',{className:'nm-switch',role:'switch','aria-label':'陪伴开关','aria-checked':state.settings.companion===true,disabled:busy,onClick:()=>act({action:'settings',settings:{companion:!state.settings.companion}})},h('span',{className:'nm-switch-track','aria-hidden':true}),'陪伴');
-            const formatMessageTime=at=>{const d=new Date(at||Date.now()),nowDate=new Date();const sameDay=d.getFullYear()===nowDate.getFullYear()&&d.getMonth()===nowDate.getMonth()&&d.getDate()===nowDate.getDate();if(sameDay)return d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});return d.toLocaleString('zh-CN',{...(d.getFullYear()!==nowDate.getFullYear()?{year:'numeric'}:{}),month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});};
+            const toggle=h('button',{className:'nm-switch',role:'switch','aria-label':tr('陪伴开关','Companion switch',locale),'aria-checked':state.settings.companion===true,disabled:busy,onClick:()=>act({action:'settings',settings:{companion:!state.settings.companion}})},h('span',{className:'nm-switch-track','aria-hidden':true}),tr('陪伴','Companion',locale));
+            const dateTag=locale==='en'?'en-US':'zh-CN';
+            const formatMessageTime=at=>{const d=new Date(at||Date.now()),nowDate=new Date();const sameDay=d.getFullYear()===nowDate.getFullYear()&&d.getMonth()===nowDate.getMonth()&&d.getDate()===nowDate.getDate();if(sameDay)return d.toLocaleTimeString(dateTag,{hour:'2-digit',minute:'2-digit',hour12:false});return d.toLocaleString(dateTag,{...(d.getFullYear()!==nowDate.getFullYear()?{year:'numeric'}:{}),month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});};
+            const formatTodoRepeat=(t)=>{
+              if(!t?.repeat)return t?.repeatText||'';
+              if(locale!=='en')return t.repeatText||tr('重复','Repeat',locale);
+              const r=t.repeat,u=r.unit==='min'?(r.every===1?'minute':'minutes'):r.unit==='h'?(r.every===1?'hour':'hours'):(r.every===1?'day':'days');
+              const names=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+              const days=Array.isArray(r.weekdays)&&r.weekdays.length?' · '+r.weekdays.map(d=>names[d-1]).join(', '):'';
+              const clock=r.minuteOfDay!==undefined?' · '+String(Math.floor(r.minuteOfDay/60)).padStart(2,'0')+':'+String(r.minuteOfDay%60).padStart(2,'0'):'';
+              return `Every ${r.every} ${u}${days}${clock}`;
+            };
+            const deferralText=deferred=>{
+              if(!deferred)return '';
+              if(locale!=='en')return deferred.reason||deferred.code||'';
+              const enMap={companion_off:'Companion is off',newmate_running:'NewMate is running',newmate_busy:'NewMate queue is busy',queue_full:'Task queue is full',model_unavailable:'Model is not ready yet'};
+              return enMap[deferred.code]||deferred.reason||deferred.code||'';
+            };
             async function addTodo(e){e.preventDefault();if(busy)return;setBusy(true);setError('');try{const repeat=todoRepeat==='none'?undefined:{every:Math.max(1,Number(todoEvery)||1),unit:todoRepeat,weekdays:todoRepeat==='d'&&todoDays.length?todoDays:undefined};await post({action:'todo-add',activateAt:new Date(todoTime).toISOString(),content:todoContent,mode:todoMode,repeat});setTodoDays([]);setTodoContent('');setTodoTime('');}catch(e){setError(e.message);}finally{setBusy(false);}}
-            function renderTodos(){if(!todoOpen)return null;const list=[...(state.todos||[])].map(t=>({...t,repeatLabel:t.repeatText||(t.repeat?'重复':'')})).sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1)||a.activateAt-b.activateAt),labels={pending:'等待合适时机',activated:'已激活 · 正在处理',completed:'已完成',delivering:'正在投递',delivered:'已投递',cancelled:'已取消',failed:'未完成'};return h('aside',{className:'nm-todo','aria-label':'toDoList 待办列表'},h('header',null,h('div',null,h('strong',null,'toDoList'),h('p',null,'在合适的时候，开始一轮对话。')),h('button',{'aria-label':'关闭待办',onClick:()=>setTodoOpen(false)},'×')),h('div',{className:'nm-todo-scroll'},h('form',{className:'nm-todo-form',onSubmit:addTodo},h('label',null,'激活时间',h('input',{type:'datetime-local',required:true,value:todoTime,'aria-label':'待办激活时间',onChange:e=>setTodoTime(e.target.value)})),h('label',null,'到期方式',h('select',{value:todoMode,'aria-label':'待办到期方式',onChange:e=>setTodoMode(e.target.value)},h('option',{value:'conversation'},'激活 NewMate 对话'),h('option',{value:'reminder'},'仅发送原文提醒'))),h('label',null,'重复',h('select',{value:todoRepeat,'aria-label':'待办重复频率',onChange:e=>setTodoRepeat(e.target.value)},h('option',{value:'none'},'不重复'),h('option',{value:'min'},'按分钟'),h('option',{value:'h'},'按小时'),h('option',{value:'d'},'按天'))),todoRepeat!=='none'&&h('label',null,'每隔',h('input',{type:'number',min:1,max:10000,value:todoEvery,'aria-label':'重复间隔',onChange:e=>setTodoEvery(Number(e.target.value))})),todoRepeat==='d'&&h('div',{className:'nm-todo-days','aria-label':'重复工作日'},...['一二三四五六日'].map((name,i)=>h('label',{key:name},h('input',{type:'checkbox',checked:todoDays.includes(i+1),onChange:e=>setTodoDays(cur=>e.target.checked?[...new Set([...cur,i+1])].sort((a,b)=>a-b):cur.filter(d=>d!==i+1))}),'周'+name))),h('label',null,'内容或委托',h('textarea',{rows:3,required:true,maxLength:16000,value:todoContent,'aria-label':'待办发送内容',placeholder:'例如：该出发去见朋友了。',onChange:e=>setTodoContent(e.target.value)})),h('button',{type:'submit',className:'nm-send',disabled:busy||!todoTime||!todoContent.trim()},'添加待办')),error&&h('p',{role:'alert',className:'nm-error'},error),h('p',{className:'nm-todo-hint'},'两种到期方式都只等「陪伴开启 + NewMate 自己空闲」，与 DSH 工作区会话无关；被挡下时这里写明原因。静默时段只静音气泡，不推迟到账。'),h('div',{className:'nm-todo-list'},...list.map(t=>h('article',{key:t.id,className:'nm-todo-item','data-status':t.status},h('div',{className:'nm-todo-meta'},h('time',{dateTime:new Date(t.activateAt).toISOString()},new Date(t.activateAt).toLocaleString('zh-CN',{hour12:false})),h('span',null,t.status==='pending'&&t.activateAt<=Date.now()?(t.deferred?.reason?'已到期 · '+t.deferred.reason:'已到期 · 等待合适时机'):labels[t.status]||t.status)),h('small',null,t.mode==='conversation'?'激活 NewMate 对话':'原文提醒'),h('p',null,t.content),t.error&&h('small',null,t.error),['pending','failed'].includes(t.status)&&h('button',{disabled:busy,onClick:()=>act({action:'todo-cancel',id:t.id})},'取消待办'))),!list.length&&h('p',{className:'nm-todo-empty'},'还没有待办。把想记住的时间和事情放在这里。'))));}
-            function renderPreview(){return preview?.file&&h('aside',{className:'nm-preview'+(previewExpanded?' expanded':''),'aria-label':'NewMate 原生文件预览'},h('header',null,h('strong',null,preview.title||'文件预览'),h('button',{onClick:()=>setPreviewExpanded(v=>!v)},previewExpanded?'收起':'展开'),h('button',{onClick:()=>preview.reveal()},'定位文件'),h('button',{'aria-label':'关闭预览',onClick:()=>setPreview(null)},'×')),h('div',{className:'nm-preview-path'},preview.file.path),h('div',{className:'nm-native-document'},h(NativeDocumentBoundary,{key:preview.file.path+preview.file.version,reveal:preview.reveal},h(NewMateNativeDocument,{file:preview.file,reveal:preview.reveal}))));}
+            function renderTodos(){if(!todoOpen)return null;const list=[...(state.todos||[])].map(t=>({...t,repeatLabel:formatTodoRepeat(t)})).sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1)||a.activateAt-b.activateAt),labels=locale==='en'?{pending:'Waiting for the right moment',activated:'Activated · Running',completed:'Completed',delivering:'Delivering',delivered:'Delivered',cancelled:'Cancelled',failed:'Incomplete'}:{pending:'等待合适时机',activated:'已激活 · 正在处理',completed:'已完成',delivering:'正在投递',delivered:'已投递',cancelled:'已取消',failed:'未完成'};const dayList=locale==='en'?['Mon','Tue','Wed','Thu','Fri','Sat','Sun']:['一','二','三','四','五','六','日'];return h('aside',{className:'nm-todo','aria-label':tr('toDoList 待办列表','toDoList',locale)},h('header',null,h('div',null,h('strong',null,'toDoList'),h('p',null,tr('在合适的时候，开始一轮对话。','Start a conversation when the moment is right.',locale))),h('button',{'aria-label':tr('关闭待办','Close to-dos',locale),onClick:()=>setTodoOpen(false)},'×')),h('div',{className:'nm-todo-scroll'},h('form',{className:'nm-todo-form',onSubmit:addTodo},h('label',null,tr('激活时间','Activation Time',locale),h('input',{type:'datetime-local',required:true,value:todoTime,'aria-label':tr('待办激活时间','To-do activation time',locale),onChange:e=>setTodoTime(e.target.value)})),h('label',null,tr('到期方式','When Due',locale),h('select',{value:todoMode,'aria-label':tr('待办到期方式','To-do due mode',locale),onChange:e=>setTodoMode(e.target.value)},h('option',{value:'conversation'},tr('激活 NewMate 对话','Activate NewMate conversation',locale)),h('option',{value:'reminder'},tr('仅发送原文提醒','Send plain reminder only',locale)))),h('label',null,tr('重复','Repeat',locale),h('select',{value:todoRepeat,'aria-label':tr('待办重复频率','To-do repeat frequency',locale),onChange:e=>setTodoRepeat(e.target.value)},h('option',{value:'none'},tr('不重复','Does not repeat',locale)),h('option',{value:'min'},tr('按分钟','Every N minutes',locale)),h('option',{value:'h'},tr('按小时','Every N hours',locale)),h('option',{value:'d'},tr('按天','Every N days',locale)))),todoRepeat!=='none'&&h('label',null,tr('每隔','Every',locale),h('input',{type:'number',min:1,max:10000,value:todoEvery,'aria-label':tr('重复间隔','Repeat interval',locale),onChange:e=>setTodoEvery(Number(e.target.value))})),todoRepeat==='d'&&h('div',{className:'nm-todo-days','aria-label':tr('重复工作日','Repeat weekdays',locale)},...dayList.map((name,i)=>h('label',{key:name},h('input',{type:'checkbox',checked:todoDays.includes(i+1),onChange:e=>setTodoDays(cur=>e.target.checked?[...new Set([...cur,i+1])].sort((a,b)=>a-b):cur.filter(d=>d!==i+1))}),locale==='en'?name:'周'+name))),h('label',null,tr('内容或委托','Content or Prompt',locale),h('textarea',{rows:3,required:true,maxLength:16000,value:todoContent,'aria-label':tr('待办发送内容','To-do content',locale),placeholder:tr('例如：该出发去见朋友了。','e.g. Time to head out to meet a friend.',locale),onChange:e=>setTodoContent(e.target.value)})),h('button',{type:'submit',className:'nm-send',disabled:busy||!todoTime||!todoContent.trim()},tr('添加待办','Add To-do',locale))),error&&h('p',{role:'alert',className:'nm-error'},error),h('p',{className:'nm-todo-hint'},tr('两种到期方式都只等「陪伴开启 + NewMate 自己空闲」，与 DSH 工作区会话无关；被挡下时这里写明原因。静默时段只静音气泡，不推迟到账。','Both modes only wait for "Companion on + NewMate idle", independent of DSH workspace sessions; blockers are shown here. Quiet hours mute bubbles only without delaying delivery.',locale)),h('div',{className:'nm-todo-list'},...list.map(t=>h('article',{key:t.id,className:'nm-todo-item','data-status':t.status},h('div',{className:'nm-todo-meta'},h('time',{dateTime:new Date(t.activateAt).toISOString()},new Date(t.activateAt).toLocaleString(dateTag,{hour12:false})),h('span',null,t.status==='pending'&&t.activateAt<=Date.now()?(t.deferred?tr('已到期 · ','Due · ',locale)+deferralText(t.deferred):tr('已到期 · 等待合适时机','Due · Waiting for the right moment',locale)):labels[t.status]||t.status)),h('small',null,t.mode==='conversation'?tr('激活 NewMate 对话','Activate NewMate conversation',locale):tr('原文提醒','Plain reminder',locale)),t.repeatLabel&&h('small',null,t.repeatLabel),h('p',null,t.content),t.error&&h('small',null,t.error),['pending','failed'].includes(t.status)&&h('button',{disabled:busy,onClick:()=>act({action:'todo-cancel',id:t.id})},tr('取消待办','Cancel To-do',locale)))),!list.length&&h('p',{className:'nm-todo-empty'},tr('还没有待办。把想记住的时间和事情放在这里。','No to-dos yet. Put times and tasks you want to remember here.',locale)))));}
+            function renderPreview(){return preview?.file&&h('aside',{className:'nm-preview'+(previewExpanded?' expanded':''),'aria-label':tr('NewMate 原生文件预览','NewMate Native File Preview',locale)},h('header',null,h('strong',null,preview.title||tr('文件预览','File Preview',locale)),h('button',{onClick:()=>setPreviewExpanded(v=>!v)},previewExpanded?tr('收起','Collapse',locale):tr('展开','Expand',locale)),h('button',{onClick:()=>preview.reveal()},tr('定位文件','Reveal File',locale)),h('button',{'aria-label':tr('关闭预览','Close preview',locale),onClick:()=>setPreview(null)},'×')),h('div',{className:'nm-preview-path'},preview.file.path),h('div',{className:'nm-native-document'},h(NativeDocumentBoundary,{key:preview.file.path+preview.file.version,reveal:preview.reveal},h(NewMateNativeDocument,{file:preview.file,reveal:preview.reveal}))));}
             // The settings view is the SAME catalogue the plugin page renders — components,
             // model, companion, desktop size, update — mounted a second time. It is not a second
             // page: the sections come from CONFIG_SECTION_ORDER, so a control added to the bundle
@@ -2607,16 +2763,19 @@ function readPageGlobals() {
             if(settingsView){
               return h(NewMateSettingsView,{state,act,busy,error:String(error||''),onBack:()=>setSettingsView(false)});
             }
-            return h('section',{className:'nm-page','aria-label':'NewMate 聊天'},h('style',null,NEWMATE_CHAT_CSS),
-              h('main',{className:'nm-main'},h('header',{className:'nm-header'},h('div',{className:'nm-brand'},h('span',{className:'nm-brand-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:''})),h('div',{className:'nm-heading'},h('h2',null,'NewMate'),h('span',{className:'nm-subtitle'},subtitle))),h('div',{className:'nm-header-actions'},h('button',{'aria-label':'打开 toDoList 待办',onClick:()=>{setPreview(null);setTodoOpen(v=>!v);}},'待办'),h('button',{className:'nm-refresh-btn','aria-label':'刷新上下文并全量扫掠记忆',disabled:busy||state.contextRefresh?.running,onClick:()=>act({action:'refresh-context'})},state.contextRefresh?.running?'刷新中…':'刷新'),toggle,h('button',{'aria-label':'Newmark 插件设置',onClick:()=>setSettingsView(true)},'设置'))),
+            const welcomePrompts = locale === 'en'
+              ? ["Let's organize today's plan", "Let's chat about what I've been thinking lately"]
+              : ['一起梳理今天的计划','聊聊我最近的想法'];
+            return h('section',{className:'nm-page','aria-label':tr('NewMate 聊天','NewMate Chat',locale)},h('style',null,NEWMATE_CHAT_CSS),
+              h('main',{className:'nm-main'},h('header',{className:'nm-header'},h('div',{className:'nm-brand'},h('span',{className:'nm-brand-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:''})),h('div',{className:'nm-heading'},h('h2',null,'NewMate'),h('span',{className:'nm-subtitle'},subtitle))),h('div',{className:'nm-header-actions'},h('button',{'aria-label':tr('打开 toDoList 待办','Open toDoList',locale),onClick:()=>{setPreview(null);setTodoOpen(v=>!v);}},tr('待办','To-dos',locale)),h('button',{className:'nm-refresh-btn','aria-label':tr('刷新上下文并全量扫掠记忆','Refresh context and sweep memory',locale),disabled:busy||state.contextRefresh?.running,onClick:()=>act({action:'refresh-context'})},state.contextRefresh?.running?tr('刷新中…','Refreshing...',locale):tr('刷新','Refresh',locale)),toggle,h('button',{'aria-label':tr('Newmark 插件设置','Newmark Plugin Settings',locale),onClick:()=>setSettingsView(true)},tr('设置','Settings',locale)))),
                 h('div',{className:'nm-feed',ref:feed,role:'log','aria-live':'polite',onScroll:onFeedScroll},
                   h('div',{ref:feedContent,style:{display:'flow-root'}},
-                  hiddenCount>0&&h('div',{className:'nm-load-older'},h('button',{type:'button',onClick:loadOlderHistory},'查看更早记录（还有 '+hiddenCount+' 条）')),
-                  !visibleItems.length?h('div',{className:'nm-welcome'},h('div',{className:'nm-welcome-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:40,height:40,objectFit:'contain',transform:'scale(1.65)'}})),h('h3',null,'今天想聊些什么？'),h('p',null,'聊聊最近的想法，梳理接下来的计划。\n我会带着你的记忆，慢慢了解你。'),h('div',{className:'nm-prompts'},...['一起梳理今天的计划','聊聊我最近的想法'].map(prompt=>h('button',{key:prompt,onClick:()=>{setText(prompt);drafts.current[threadId]=prompt;}},prompt)))):
-                  visibleItems.map(entry=>entry._kind==='epoch'?h('div',{key:entry.id,className:'nm-epoch-divider',role:'separator'},h('span',null,'上下文已刷新 · 全量记忆已更新 · '+formatMessageTime(entry.at))):entry._kind==='task-notice'?(entry.expired?h('div',{key:entry.id,className:'nm-task-notice expired',role:'note'},h('span',null,'此轮回复未完成 · '+formatMessageTime(entry.at))):(()=>{const rawErr=String(entry.task?.error||'').trim();const shortErr=rawErr.length>140?rawErr.slice(0,140)+'…':rawErr;return h('div',{key:entry.id,className:'nm-task-notice current',role:'note'},h('span',null,(shortErr?'此轮回复未完成：'+shortErr:'此轮回复未完成')+' · '+formatMessageTime(entry.at)));})()):(()=>{const m=entry.message,userSource=m.role==='user'?resolveUserSourceBadge(m):null;return h('article',{key:m.id,className:`nm-message ${m.role==='user'?'user':'assistant'}${m.interim?' interim':''}`},h('div',{className:'nm-message-label'},m.role!=='user'&&h('span',{className:'nm-avatar','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:24,height:24,objectFit:'contain',transform:'scale(1.65)'}})),m.role==='user'?null:'NewMate',userSource&&h('span',{className:'nm-source','data-source':userSource.id},userSource.label),m.proactive&&h('span',{className:'nm-proactive'},'主动消息'),m.interim&&h('span',{className:'nm-proactive'},'进行中'),h('time',{dateTime:new Date(m.at).toISOString()},formatMessageTime(m.at))),h('div',{className:'nm-message-body'},m.role==='assistant'?h(NewMateReply,{message:m}):h(React.Fragment,null,(Array.isArray(m.attachments)?m.attachments:[]).map(a=>h('span',{key:a.id,className:'nm-attach'},'📎 '+a.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((a.bytes||0)/1024))+' KB'))),m.text)));})()),
-                  state.contextRefresh?.running&&h('p',{className:'nm-refresh-banner',role:'status'},'正在全量扫掠记忆并重新注入上下文…'),
+                  hiddenCount>0&&h('div',{className:'nm-load-older'},h('button',{type:'button',onClick:loadOlderHistory},tr('查看更早记录（还有 '+hiddenCount+' 条）','View earlier history ('+hiddenCount+' more)',locale))),
+                  !visibleItems.length?h('div',{className:'nm-welcome'},h('div',{className:'nm-welcome-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:40,height:40,objectFit:'contain',transform:'scale(1.65)'}})),h('h3',null,tr('今天想聊些什么？','What would you like to talk about today?',locale)),h('p',null,tr('聊聊最近的想法，梳理接下来的计划。\n我会带着你的记忆，慢慢了解你。',"Chat about recent thoughts or organize what's next.\nI'll get to know you gradually with your memory.",locale)),h('div',{className:'nm-prompts'},...welcomePrompts.map(prompt=>h('button',{key:prompt,onClick:()=>{setText(prompt);drafts.current[threadId]=prompt;}},prompt)))):
+                  visibleItems.map(entry=>entry._kind==='epoch'?h('div',{key:entry.id,className:'nm-epoch-divider',role:'separator'},h('span',null,tr('上下文已刷新 · 全量记忆已更新 · ','Context refreshed · Full memory updated · ',locale)+formatMessageTime(entry.at))):entry._kind==='task-notice'?(entry.expired?h('div',{key:entry.id,className:'nm-task-notice expired',role:'note'},h('span',null,tr('此轮回复未完成 · ','Reply did not finish · ',locale)+formatMessageTime(entry.at))):(()=>{const rawErr=String(entry.task?.error||'').trim();const shortErr=rawErr.length>140?rawErr.slice(0,140)+'…':rawErr;return h('div',{key:entry.id,className:'nm-task-notice current',role:'note'},h('span',null,(shortErr?tr('此轮回复未完成','Reply did not finish',locale)+tr('：',': ',locale)+shortErr:tr('此轮回复未完成','Reply did not finish',locale))+' · '+formatMessageTime(entry.at)));})()):(()=>{const m=entry.message,userSource=m.role==='user'?resolveUserSourceBadge(m):null;return h('article',{key:m.id,className:`nm-message ${m.role==='user'?'user':'assistant'}${m.interim?' interim':''}`},h('div',{className:'nm-message-label'},m.role!=='user'&&h('span',{className:'nm-avatar','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:24,height:24,objectFit:'contain',transform:'scale(1.65)'}})),m.role==='user'?null:'NewMate',userSource&&h('span',{className:'nm-source','data-source':userSource.id},userSource.label),m.proactive&&h('span',{className:'nm-proactive'},tr('主动消息','Proactive',locale)),m.interim&&h('span',{className:'nm-proactive'},tr('进行中','In progress',locale)),h('time',{dateTime:new Date(m.at).toISOString()},formatMessageTime(m.at))),h('div',{className:'nm-message-body'},m.role==='assistant'?h(NewMateReply,{message:m}):h(React.Fragment,null,(Array.isArray(m.attachments)?m.attachments:[]).map(a=>h('span',{key:a.id,className:'nm-attach'},'📎 '+a.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((a.bytes||0)/1024))+' KB'))),m.text)));})()),
+                  state.contextRefresh?.running&&h('p',{className:'nm-refresh-banner',role:'status'},tr('正在全量扫掠记忆并重新注入上下文…','Sweeping full memory and re-injecting context...',locale)),
                   pending&&h(LiveStatus,{loop:state.agentLoop,question:state.question}),renderLiveThought(state.agentLoop),!state.question?.approval&&renderQuestion(state.question))),
-                h('div',{className:'nm-composer-wrap'},awayFromBottom&&visibleItems.length>0&&h('button',{type:'button',className:'nm-scroll-bottom','aria-label':'回到底部',title:'回到底部',onClick:scrollToBottom},h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:'M8 3v10'}),h('path',{d:'M3.5 8.5L8 13l4.5-4.5'})),h('span',null,'回到底部')),error&&h('p',{role:'alert',className:'nm-error'},error),h('form',{className:'nm-composer',onSubmit:send},h('input',{type:'file',multiple:true,ref:fileInput,style:{display:'none'},'aria-hidden':true,onChange:e=>{const picked=[...(e.target.files||[])];e.target.value='';attach(picked);}}),files.length?h('div',{className:'nm-attachments','aria-label':'本条消息的附件'},...files.map(f=>h('span',{key:f.id,className:'nm-attach'},'📎 '+f.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((f.bytes||0)/1024))+' KB'),h('button',{type:'button','aria-label':'移除附件 '+f.name,onClick:()=>setFiles(current=>current.filter(x=>x.id!==f.id))},'×')))):null,h('textarea',{value:text,rows:2,maxLength:16000,'aria-label':'给 NewMate 的消息',placeholder:threadId?(state.interaction?.running?'补充要求，直接引导当前回复…':'和 NewMate 聊聊…'):'新建一段对话，开始聊聊…',disabled:!threadId,onChange:e=>{setText(e.target.value);drafts.current[threadId]=e.target.value;},onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing){e.preventDefault();send();}}}),h('div',{className:'nm-composer-row'},h('button',{type:'button',className:'nm-attach-btn','aria-label':'上传文件给 NewMate',disabled:sending||uploading||!threadId,onClick:()=>fileInput.current?.click()},uploading?'上传中…':'📎 上传文件'),h('span',{className:'nm-composer-hint'},state.interaction?.running?'Enter 加入引导 · Shift + Enter 换行':'Enter 发送 · Shift + Enter 换行'),h('button',{type:'submit',className:'nm-send',disabled:sending||!threadId||(!text.trim()&&!files.length)},sending?'发送中…':state.interaction?.running?'引导':'发送'))))),
+                h('div',{className:'nm-composer-wrap'},awayFromBottom&&visibleItems.length>0&&h('button',{type:'button',className:'nm-scroll-bottom','aria-label':tr('回到底部','Back to bottom',locale),title:tr('回到底部','Back to bottom',locale),onClick:scrollToBottom},h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:'M8 3v10'}),h('path',{d:'M3.5 8.5L8 13l4.5-4.5'})),h('span',null,tr('回到底部','Back to bottom',locale))),error&&h('p',{role:'alert',className:'nm-error'},error),h('form',{className:'nm-composer',onSubmit:send},h('input',{type:'file',multiple:true,ref:fileInput,style:{display:'none'},'aria-hidden':true,onChange:e=>{const picked=[...(e.target.files||[])];e.target.value='';attach(picked);}}),files.length?h('div',{className:'nm-attachments','aria-label':tr('本条消息的附件','Attachments for this message',locale)},...files.map(f=>h('span',{key:f.id,className:'nm-attach'},'📎 '+f.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((f.bytes||0)/1024))+' KB'),h('button',{type:'button','aria-label':tr('移除附件 ','Remove attachment ',locale)+f.name,onClick:()=>setFiles(current=>current.filter(x=>x.id!==f.id))},'×')))):null,h('textarea',{value:text,rows:2,maxLength:16000,'aria-label':tr('给 NewMate 的消息','Message to NewMate',locale),placeholder:threadId?(state.interaction?.running?tr('补充要求，直接引导当前回复…','Add details to guide the current reply...',locale):tr('和 NewMate 聊聊…','Chat with NewMate...',locale)):tr('新建一段对话，开始聊聊…','Start a new conversation...',locale),disabled:!threadId,onChange:e=>{setText(e.target.value);drafts.current[threadId]=e.target.value;},onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing){e.preventDefault();send();}}}),h('div',{className:'nm-composer-row'},h('button',{type:'button',className:'nm-attach-btn','aria-label':tr('上传文件给 NewMate','Upload files to NewMate',locale),disabled:sending||uploading||!threadId,onClick:()=>fileInput.current?.click()},uploading?tr('上传中…','Uploading...',locale):tr('📎 上传文件','📎 Upload File',locale)),h('span',{className:'nm-composer-hint'},state.interaction?.running?tr('Enter 加入引导 · Shift + Enter 换行','Enter to guide · Shift + Enter for newline',locale):tr('Enter 发送 · Shift + Enter 换行','Enter to send · Shift + Enter for newline',locale)),h('button',{type:'submit',className:'nm-send',disabled:sending||!threadId||(!text.trim()&&!files.length)},sending?tr('发送中…','Sending...',locale):state.interaction?.running?tr('引导','Guide',locale):tr('发送','Send',locale)))))),
                 renderTodos(),renderPreview(),state.question?.approval&&h('div',{className:'nm-cu-approval'},renderQuestion(state.question)));
           }
 
@@ -2959,12 +3118,12 @@ function readPageGlobals() {
          * needs a live fact (the lease, the snapshot root) supplies it through `note`.
          */
         const CONFIG_COMPONENTS = [
-          { key: 'core', name: 'Newmark Core', role: 'shared user store, page snapshot', switchable: false },
-          { key: 'memoryLab', name: 'MemoryLab', role: 'durable memory, nine memory_lab_* tools, sidebar renderer', switchable: true, mounted: 'store mounted', absent: 'not loaded' },
-          { key: 'computerUse', name: 'ComputerUse', role: 'Virtual desktop controls and desktop fallback', switchable: true },
-          { key: 'agentApi', name: 'Agent API', role: '标准化的 Agent 调用接口：信封、错误分级、只读状态与 agent run', switchable: true, mounted: 'interface mounted', absent: 'not loaded' },
-          { key: 'newMate', name: 'NewMate', role: 'MemoryLab 驱动的陪伴内核、持久任务与低成本文件测量', switchable: true, mounted: 'kernel mounted', absent: 'not loaded' },
-          { key: 'heartBeat', name: 'heartBeat', role: 'DSH 全局重启与重启后向当前对话 / NewMate 投递任务', switchable: true, mounted: 'restart delivery mounted', absent: 'not loaded' },
+          { key: 'core', name: 'Newmark Core', role: '共享用户存储与页面快照', roleEn: 'Shared user store and page snapshot', switchable: false },
+          { key: 'memoryLab', name: 'MemoryLab', role: '持久记忆、9 个 memory_lab_* 工具与侧边栏视图', roleEn: 'Durable memory, nine memory_lab_* tools, and sidebar view', switchable: true, mounted: 'store mounted', absent: 'not loaded' },
+          { key: 'computerUse', name: 'ComputerUse', role: '虚拟桌面控制与桌面端兜底', roleEn: 'Virtual desktop controls and desktop fallback', switchable: true },
+          { key: 'agentApi', name: 'Agent API', role: '标准化的 Agent 调用接口：信封、错误分级、只读状态与 agent run', roleEn: 'Standardized Agent API: envelope, error tiers, read-only status, and agent run', switchable: true, mounted: 'interface mounted', absent: 'not loaded' },
+          { key: 'newMate', name: 'NewMate', role: 'MemoryLab 驱动的陪伴内核、持久任务与低成本文件测量', roleEn: 'MemoryLab-driven companion kernel, persistent tasks, and low-cost file watch', switchable: true, mounted: 'kernel mounted', absent: 'not loaded' },
+          { key: 'heartBeat', name: 'heartBeat', role: 'DSH 全局重启与重启后向当前对话 / NewMate 投递任务', roleEn: 'Global DSH restart and post-restart delivery to the active conversation / NewMate', switchable: true, mounted: 'restart delivery mounted', absent: 'not loaded' },
         ];
 
         /**
@@ -2976,6 +3135,7 @@ function readPageGlobals() {
          * showing one of them has already cost a diagnosis round.
          */
         function ConfigComponents({ model }) {
+          const locale = useLocale();
           const rows = CONFIG_COMPONENTS.map(entry => {
             const answer = model.applied[entry.key];
             const answered = answer && answer.ok === true && typeof answer.mounted === 'boolean';
@@ -2992,17 +3152,19 @@ function readPageGlobals() {
             return h(ConfigRow, {
               key: entry.key,
               name: entry.name,
-              role: entry.role,
+              role: tr(entry.role, entry.roleEn || entry.role, locale),
               on: on === true,
               pending: unknown,
-              state: failed ? '切换失败' : unknown ? '读取中…' : on ? '已启用' : '已禁用',
+              state: locale === 'en'
+                ? (failed ? 'Toggle failed' : unknown ? 'Loading…' : on ? 'Enabled' : 'Disabled')
+                : (failed ? '切换失败' : unknown ? '读取中…' : on ? '已启用' : '已禁用'),
               note,
               action: entry.switchable
                 ? h(ConfigButton, {
                     variant: on === true ? 'outline' : 'primary',
                     disabled: model.pending === entry.key || unknown,
                     onClick: () => model.toggle(entry.key, on !== true),
-                  }, model.pending === entry.key ? '…' : on ? '禁用' : '启用')
+                  }, model.pending === entry.key ? '…' : on ? tr('禁用', 'Disable', locale) : tr('启用', 'Enable', locale))
                 : null,
             });
           });
@@ -3022,13 +3184,14 @@ function readPageGlobals() {
          * rather than falling back to some other model's name.
          */
         function ConfigModelCard({ model }) {
+          const locale = useLocale();
           const state = model.state;
           const chosen = state && state.selected ? state.selected.provider + '\u0000' + state.selected.model : '';
           const groups = state && Array.isArray(state.groups) ? state.groups : [];
           const offered = groups.some(group => (group.models || []).some(entry => entry.provider + '\u0000' + entry.id === chosen));
           const options = [];
-          if (chosen && !offered) options.push({ value: chosen, label: state.selected.provider + ' / ' + state.selected.model + ' —— 不在当前可用列表中' });
-          if (chosen && !offered) options.unshift({ value: '', label: '— 请重新选择 —', disabled: true });
+          if (chosen && !offered) options.push({ value: chosen, label: state.selected.provider + ' / ' + state.selected.model + tr(' —— 不在当前可用列表中', ' — not in current available list', locale) });
+          if (chosen && !offered) options.unshift({ value: '', label: tr('— 请重新选择 —', '— Please choose another —', locale), disabled: true });
           const grouped = groups.map(group => ({
             id: group.id,
             label: group.name || group.id,
@@ -3039,44 +3202,48 @@ function readPageGlobals() {
           }));
           const empty = state && state.ok === true && (state.models || []).length === 0 && (state.failures || []).length === 0;
           return h(ConfigCard, {
-            title: '准用模型',
+            title: tr('准用模型', 'Approved Model', locale),
             footer: model.error ? h(ConfigNote, { tone: 'warn' }, model.error) : null,
           },
             h(ConfigNote, { tone: state !== null && state.selectedListed === false ? 'warn' : 'plain' },
               state === null
-                ? '读取中…'
+                ? tr('读取中…', 'Loading…', locale)
                 : state.selected
-                  ? '已准用：' + state.selected.provider + ' / ' + state.selected.model
-                  : '尚未准用任何模型 —— agent-api 会以 model_not_selected 拒绝运行，不会替用户选择'),
+                  ? tr('已准用：', 'Approved: ', locale) + state.selected.provider + ' / ' + state.selected.model
+                  : tr('尚未准用任何模型 —— agent-api 会以 model_not_selected 拒绝运行，不会替用户选择', 'No model approved yet — agent-api will refuse runs with model_not_selected rather than choosing one automatically', locale)),
             state !== null && state.selected && state.selectedListed === false
-              ? h(ConfigNote, { tone: 'warn' }, '⚠ 已准用的模型当前不在 DSH 的可用列表中：provider 已移除、凭据失效或模型已下线。运行会在开始前被拒绝（model_unavailable），请重新准用一个。')
+              ? h(ConfigNote, { tone: 'warn' }, tr('⚠ 已准用的模型当前不在 DSH 的可用列表中：provider 已移除、凭据失效或模型已下线。运行会在开始前被拒绝（model_unavailable），请重新准用一个。', '⚠ The approved model is currently absent from DSH available models: provider removed, credentials invalid, or model retired. Runs will be refused before start (model_unavailable); please approve another model.', locale))
               : null,
             state !== null && state.selected && state.selectedListed === null
-              ? h(ConfigNote, { tone: 'warn' }, '该模型所属的 provider 这次未能枚举，因此它是否仍可用未经验证（不是「已失去」）：运行会照常尝试，若 provider 真的不在，失败会带 provider 自己的报错。')
+              ? h(ConfigNote, { tone: 'warn' }, tr('该模型所属的 provider 这次未能枚举，因此它是否仍可用未经验证（不是「已失去」）：运行会照常尝试，若 provider 真的不在，失败会带 provider 自己的报错。', 'The provider for this model failed to enumerate this time, so availability is unverified (not necessarily lost): runs will still attempt it and surface the provider error if absent.', locale))
               : null,
             state === null ? null : state.ok !== true
-              ? h(ConfigNote, { tone: 'warn' }, '无法读取 DSH 的可用模型列表：' + (state.detail || state.error || 'unknown') + '。模型选择不可用；上面的组件开关不受影响。')
+              ? h(ConfigNote, { tone: 'warn' }, tr('无法读取 DSH 的可用模型列表：' + (state.detail || state.error || 'unknown') + '。模型选择不可用；上面的组件开关不受影响。', 'Unable to read DSH available models: ' + (state.detail || state.error || 'unknown') + '. Model selection is unavailable; component switches above are unaffected.', locale))
               : h(ConfigField, {
-                  id: 'nmc-model', label: '模型', inline: true,
+                  id: 'nmc-model', label: tr('模型', 'Model', locale), inline: true,
                   control: h(React.Fragment, null,
                     h(ConfigSelect, {
-                      id: 'nmc-model', label: '准用模型', value: chosen,
-                      options: chosen ? options : [{ value: '', label: '— 尚未准用 —' }, ...options],
+                      id: 'nmc-model', label: tr('准用模型', 'Approved Model', locale), value: chosen,
+                      options: chosen ? options : [{ value: '', label: tr('— 尚未准用 —', '— Not approved —', locale) }, ...options],
                       groups: grouped,
                       disabled: model.busy || !model.loaded || state.editable === false,
                       onChange: value => { const parts = String(value || '').split('\u0000'); model.save(parts[0], parts[1]); },
                     }),
-                    model.busy ? h('span', { className: 'nmc-unit' }, '写入中…') : null),
+                    model.busy ? h('span', { className: 'nmc-unit' }, tr('写入中…', 'Saving…', locale)) : null),
                 }),
             state !== null && Array.isArray(state.failures) && state.failures.length > 0
-              ? h(ConfigNote, null, 'provider 枚举失败：' + state.failures.map(failure => (failure.id || failure.name) + ': ' + failure.message).join(' · '))
+              ? h(ConfigNote, null, tr('provider 枚举失败：', 'Provider enumeration failed: ', locale) + state.failures.map(failure => (failure.id || failure.name) + ': ' + failure.message).join(' · '))
               : null,
-            empty ? h(ConfigNote, null, 'DSH 当前没有列出任何可用模型。') : null,
+            empty ? h(ConfigNote, null, tr('DSH 当前没有列出任何可用模型。', 'DSH currently lists no available models.', locale)) : null,
             state !== null && state.defaultSelection
-              ? h(ConfigNote, null, 'DSH 的默认模型是 ' + state.defaultSelection.provider + ' / ' + state.defaultSelection.model + '（仅供参考；本 bundle 只用上面准用的模型，未准用时拒绝运行）。')
+              ? h(ConfigNote, null, tr(
+                  'DSH 的默认模型是 ' + state.defaultSelection.provider + ' / ' + state.defaultSelection.model + '（仅供参考；本 bundle 只用上面准用的模型，未准用时拒绝运行）。',
+                  'DSH default model is ' + state.defaultSelection.provider + ' / ' + state.defaultSelection.model + ' (reference only; this bundle only uses the approved model above and refuses to run when unapproved).',
+                  locale,
+                ))
               : null,
             state !== null && state.editable === false
-              ? h(ConfigNote, null, '此 profile 的配置编辑器不可用，因此这个选择无法写入 profile patch；开关不受影响。')
+              ? h(ConfigNote, null, tr('此 profile 的配置编辑器不可用，因此这个选择无法写入 profile patch；开关不受影响。', 'The profile config editor is unavailable, so this selection cannot be written to the profile patch; switches are unaffected.', locale))
               : null);
         }
 
@@ -3104,97 +3271,109 @@ function readPageGlobals() {
 
         /** Proactive companion toggles, pace selector, and temporary 8h snooze. */
         function ConfigProactiveCard({ model }) {
+          const locale = useLocale();
           const settings = model.settings || {};
           const watch = model.watch || {};
           const busy = model.busy === true;
           const save = patch => model.save(patch);
           return h(ConfigCard, {
-            title: '主动陪伴',
-            description: '两页写的是同一份设置：开关与频率修改后立即生效。',
+            title: tr('主动陪伴', 'Proactive Companion', locale),
+            description: tr('两页写的是同一份设置：开关与频率修改后立即生效。', 'Both pages edit the same settings: switches and pace take effect immediately.', locale),
           },
             h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
-                id: 'nmc-initiative', label: '允许主动陪伴',
+                id: 'nmc-initiative', label: tr('允许主动陪伴', 'Allow proactive companion', locale),
                 checked: settings.initiative !== false, disabled: busy,
                 onChange: value => save({ initiative: value }),
               }),
-              h(ConfigNote, null, '不用你先开口，也会在合适的空隙聊聊；没有具体内容时保持沉默。'),
+              h(ConfigNote, null, tr('不用你先开口，也会在合适的空隙聊聊；没有具体内容时保持沉默。', 'May check in at natural pauses without waiting for you first; stays silent when there is nothing concrete to say.', locale)),
               h(ConfigField, {
-                id: 'nmc-pace', label: '主动性', inline: true,
+                id: 'nmc-pace', label: tr('主动性', 'Initiative', locale), inline: true,
                 control: h(ConfigSelect, {
-                  id: 'nmc-pace', label: '主动性', value: settings.pace || 'balanced', disabled: busy,
+                  id: 'nmc-pace', label: tr('主动性', 'Initiative', locale), value: settings.pace || 'balanced', disabled: busy,
                   options: [
-                    { value: 'quiet', label: '低 · 更少打扰' },
-                    { value: 'balanced', label: '中 · 均衡' },
-                    { value: 'active', label: '高 · 更主动' },
+                    { value: 'quiet', label: tr('低 · 更少打扰', 'Low · Less frequent', locale) },
+                    { value: 'balanced', label: tr('中 · 均衡', 'Medium · Balanced', locale) },
+                    { value: 'active', label: tr('高 · 更主动', 'High · More proactive', locale) },
                   ],
                   onChange: value => save({ pace: value }),
                 }),
               }),
-              h(ConfigNote, null, '主动性同时决定触发阈值（当前 ' + (watch.threshold ?? 0.6) + '）和安静时间的权重；同时按低 / 中 / 高频率分别每 24 / 12 / 4 小时独立强制触发一次主动对话（不消耗阈值余量，受静默时段与免打扰管控）。'),
+              h(ConfigNote, null, tr(
+                '主动性同时决定触发阈值（当前 ' + (watch.threshold ?? 0.6) + '）和安静时间的权重；同时按低 / 中 / 高频率分别每 24 / 12 / 4 小时独立强制触发一次主动对话（不消耗阈值余量，受静默时段与免打扰管控）。',
+                'Initiative controls both the trigger threshold (currently ' + (watch.threshold ?? 0.6) + ') and quiet-hour weighting, plus an independent forced check-in every 24 / 12 / 4 hours for Low / Medium / High pace (does not spend threshold budget; respects quiet hours and Do Not Disturb).',
+                locale,
+              )),
               h('div', { className: 'nmc-actions' },
-                h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: Date.now() + 8 * 3600000 }) }, '暂停主动陪伴 8 小时'),
+                h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: Date.now() + 8 * 3600000 }) }, tr('暂停主动陪伴 8 小时', 'Pause proactive companion for 8h', locale)),
                 (settings.snoozeUntil || 0) > Date.now()
-                  ? h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: 0 }) }, '恢复主动陪伴')
+                  ? h(ConfigButton, { variant: 'outline', disabled: busy, onClick: () => save({ snoozeUntil: 0 }) }, tr('恢复主动陪伴', 'Resume proactive companion', locale))
                   : null)),
             model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
         }
 
         /** Quiet-hour window in half-hour Beijing-time slots. */
         function ConfigQuietCard({ model }) {
+          const locale = useLocale();
           const settings = model.settings || {};
           const busy = model.busy === true;
           const save = patch => model.save(patch);
           return h(ConfigCard, {
-            title: '静默时段',
-            description: '在设定的北京时间区间内暂停所有主动消息与主动检查。',
+            title: tr('静默时段', 'Quiet Hours', locale),
+            description: tr('在设定的北京时间区间内暂停所有主动消息与主动检查。', 'Pause all proactive messages and checks during the configured Beijing-time window.', locale),
           },
             h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
-                id: 'nmc-quiet-enabled', label: '启用静默区间',
+                id: 'nmc-quiet-enabled', label: tr('启用静默区间', 'Enable quiet window', locale),
                 checked: settings.quietEnabled !== false, disabled: busy,
                 onChange: value => save({ quietEnabled: value }),
               }),
-              h(ConfigNote, null, '开启时，下面这段时间既不主动发消息也不做主动检查；关闭后静默区间整段失效，起止时间仍会保留。'),
+              h(ConfigNote, null, tr('开启时，下面这段时间既不主动发消息也不做主动检查；关闭后静默区间整段失效，起止时间仍会保留。', 'When enabled, neither proactive messages nor checks run during this window; when disabled, the entire window is inactive while your start and end times remain saved.', locale)),
               h(ConfigField, {
-                label: '静默区间（北京时间，半小时一段）', inline: true,
+                label: tr('静默区间（北京时间，半小时一段）', 'Quiet window (Beijing time, 30-min steps)', locale), inline: true,
                 control: h(React.Fragment, null,
-                  h(ConfigSelect, { id: 'nmc-quiet-start', label: '静默开始时间', value: quietMinutes(settings.quietStart, 23 * 60), options: quietOptions, disabled: busy || settings.quietEnabled === false, onChange: value => save({ quietStart: Number(value) }) }),
-                  h('span', { className: 'nmc-unit' }, '至'),
-                  h(ConfigSelect, { id: 'nmc-quiet-end', label: '静默结束时间', value: quietMinutes(settings.quietEnd, 8 * 60), options: quietOptions, disabled: busy || settings.quietEnabled === false, onChange: value => save({ quietEnd: Number(value) }) })),
+                  h(ConfigSelect, { id: 'nmc-quiet-start', label: tr('静默开始时间', 'Quiet start time', locale), value: quietMinutes(settings.quietStart, 23 * 60), options: quietOptions, disabled: busy || settings.quietEnabled === false, onChange: value => save({ quietStart: Number(value) }) }),
+                  h('span', { className: 'nmc-unit' }, tr('至', 'to', locale)),
+                  h(ConfigSelect, { id: 'nmc-quiet-end', label: tr('静默结束时间', 'Quiet end time', locale), value: quietMinutes(settings.quietEnd, 8 * 60), options: quietOptions, disabled: busy || settings.quietEnabled === false, onChange: value => save({ quietEnd: Number(value) }) })),
               }),
-              h(ConfigNote, null, '跨零点自动换行（例如 23:30 至 08:00）；起止取同一时刻表示不设静默。' + (settings.quietEnabled === false ? ' 当前静默区间已关闭。' : ''))),
+              h(ConfigNote, null, tr(
+                '跨零点自动换行（例如 23:30 至 08:00）；起止取同一时刻表示不设静默。' + (settings.quietEnabled === false ? ' 当前静默区间已关闭。' : ''),
+                'Wraps across midnight automatically (e.g., 23:30 to 08:00); matching start and end times disable quiet hours.' + (settings.quietEnabled === false ? ' Quiet window is currently off.' : ''),
+                locale,
+              ))),
             model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
         }
 
         /** Workspace file-change monitor toggles and interval configuration. */
         function ConfigWatchCard({ model }) {
+          const locale = useLocale();
           const settings = model.settings || {};
           const busy = model.busy === true;
           const save = patch => model.save(patch);
           return h(ConfigCard, {
-            title: '工作区监控',
-            description: '对比间隔从下一轮开始生效，不会打断正在进行的那一轮。',
+            title: tr('工作区监控', 'Workspace Watch', locale),
+            description: tr('对比间隔从下一轮开始生效，不会打断正在进行的那一轮。', 'Interval changes apply from the next cycle without interrupting an active pass.', locale),
           },
             h('div', { className: 'nmc-row-fields' },
               h(ConfigSwitch, {
-                id: 'nmc-watch', label: '对比工作区文件变动',
+                id: 'nmc-watch', label: tr('对比工作区文件变动', 'Compare workspace file changes', locale),
                 checked: settings.watchEnabled !== false, disabled: busy,
                 onChange: value => save({ watchEnabled: value }),
               }),
-              h(ConfigNote, null, '启动时对比一次，之后按间隔重复；只比较文件数量、名称与最新修改时间，不读取文件内容。'),
+              h(ConfigNote, null, tr('启动时对比一次，之后按间隔重复；只比较文件数量、名称与最新修改时间，不读取文件内容。', 'Compares once on startup and repeats on schedule; only checks file counts, names, and modification times without reading file contents.', locale)),
               h(ConfigNumber, {
-                id: 'nmc-watch-interval', label: '对比间隔', unit: '分钟',
+                id: 'nmc-watch-interval', label: tr('对比间隔', 'Check interval', locale), unit: tr('分钟', 'min', locale),
                 value: settings.watchIntervalMinutes ?? 30, min: 5, max: 1440, step: 5, disabled: busy,
-                hint: '范围 5–1440。',
+                hint: tr('范围 5–1440。', 'Range 5–1440.', locale),
                 onChange: value => save({ watchIntervalMinutes: Number(value) }),
               }),
-              h(ConfigNote, null, '扫描深度与 DSH 自建改动权重保留默认值（3 层 / 0.1 倍）：深度可在插件配置里调整，权重是固定默认值，两页都不再提供开关。')),
+              h(ConfigNote, null, tr('扫描深度与 DSH 自建改动权重保留默认值（3 层 / 0.1 倍）：深度可在插件配置里调整，权重是固定默认值，两页都不再提供开关。', 'Scan depth and DSH self-edit weight keep defaults (depth 3 / 0.1x): depth can be tuned in plugin config while weight is fixed and not exposed on either page.', locale))),
             model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
         }
 
         /** WeChat ClawBot channel pairing, QR modal, and connection status. */
         function ConfigWechatCard({ model }) {
+          const locale = useLocale();
           const wechat = model.wechat || {};
           const busy = model.busy === true;
           const [qrOpen, setQrOpen] = React.useState(false);
@@ -3207,49 +3386,50 @@ function readPageGlobals() {
             return () => clearInterval(timer);
           }, [qrOpen]);
           return h(ConfigCard, {
-            title: '微信 ClawBot',
-            description: '绑定手机微信后，微信消息与页面聊天共用同一会话，并清晰标注来源。',
+            title: tr('微信 ClawBot', 'WeChat ClawBot', locale),
+            description: tr('绑定手机微信后，微信消息与页面聊天共用同一会话，并清晰标注来源。', 'After pairing WeChat, mobile messages share the same NewMate conversation with clear source labels.', locale),
           },
             h('div', { className: 'nmc-row-fields' },
               h('div', { className: 'nmc-actions' },
-                h('span', { className: 'nmc-field-label' }, '微信 ClawBot'),
-                h('span', { className: 'nmc-unit' }, wechatPhaseText(wechat)),
+                h('span', { className: 'nmc-field-label' }, tr('微信 ClawBot', 'WeChat ClawBot', locale)),
+                h('span', { className: 'nmc-unit' }, wechatPhaseText(wechat, locale)),
                 h(ConfigButton, {
                   variant: wechat.connected ? 'outline' : 'primary', disabled: busy,
                   onClick: async () => { try { await model.connectWechat?.(); } finally { setQrOpen(true); } },
-                }, wechat.connected ? '重新连接' : '发起连接')),
-              h(ConfigNote, null, wechatHint(wechat))),
+                }, wechat.connected ? tr('重新连接', 'Reconnect', locale) : tr('发起连接', 'Connect', locale))),
+              h(ConfigNote, null, wechatHint(wechat, locale))),
             model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null,
             qrOpen && UpdateModal ? h(UpdateModal, {
-              open: true, title: '连接微信 ClawBot', closeLabel: '取消',
+              open: true, title: tr('连接微信 ClawBot', 'Connect WeChat ClawBot', locale), closeLabel: tr('取消', 'Cancel', locale),
               onClose: () => setQrOpen(false),
               description: wechat.connected
-                ? '已连接。关闭这个窗口即可，无需再扫码。'
+                ? tr('已连接。关闭这个窗口即可，无需再扫码。', 'Connected. You can close this window without scanning again.', locale)
                 : wechat.waiting
-                  ? '用手机微信扫描下面的二维码：我 → 设置 → 插件 → 微信 ClawBot → 扫描二维码。绑定成功后这里会自动变成已连接。'
-                  : '正在向微信申请二维码…',
+                  ? tr('用手机微信扫描下面的二维码：我 → 设置 → 插件 → 微信 ClawBot → 扫描二维码。绑定成功后这里会自动变成已连接。', 'Scan the QR code below in mobile WeChat: Me → Settings → Plugins → WeChat ClawBot → Scan QR Code. Status updates automatically once paired.', locale)
+                  : tr('正在向微信申请二维码…', 'Requesting QR code from WeChat…', locale),
               footer: h(React.Fragment, null,
-                h(ConfigButton, { variant: 'outline', onClick: () => model.connectWechat?.() }, '重新生成二维码'),
-                h(ConfigButton, { variant: 'primary', onClick: () => setQrOpen(false) }, wechat.connected ? '完成' : '关闭')),
+                h(ConfigButton, { variant: 'outline', onClick: () => model.connectWechat?.() }, tr('重新生成二维码', 'Regenerate QR Code', locale)),
+                h(ConfigButton, { variant: 'primary', onClick: () => setQrOpen(false) }, wechat.connected ? tr('完成', 'Done', locale) : tr('关闭', 'Close', locale))),
             }, wechat.qr && wechat.qr.image
               ? h('div', { style: { display: 'flex', justifyContent: 'center', padding: 12, background: 'var(--dsw-alias-bg-base)', borderRadius: 12, width: 'fit-content', margin: '4px auto 0' } },
-                  h('img', { src: wechat.qr.image, alt: '微信 ClawBot 绑定二维码', width: 260, height: 260, style: { display: 'block', imageRendering: 'pixelated' } }))
-              : h('p', { className: 'nmc-note', style: { textAlign: 'center', minHeight: 120, display: 'flex', alignItems: 'center', justifyContent: 'center' } }, '正在向微信申请二维码…')) : null);
+                  h('img', { src: wechat.qr.image, alt: tr('微信 ClawBot 绑定二维码', 'WeChat ClawBot pairing QR code', locale), width: 260, height: 260, style: { display: 'block', imageRendering: 'pixelated' } }))
+              : h('p', { className: 'nmc-note', style: { textAlign: 'center', minHeight: 120, display: 'flex', alignItems: 'center', justifyContent: 'center' } }, tr('正在向微信申请二维码…', 'Requesting QR code from WeChat…', locale))) : null);
         }
         /* ------------------------------------------------------------- the desktop card --- */
 
         /** The desktop pet's size: the same control the pet's own menu renders. */
         function ConfigDesktopCard({ model }) {
+          const locale = useLocale();
           return h(ConfigCard, {
             title: 'NewMate',
-            description: '显示大小在此调整并自动保存；桌宠右键可弹出快捷胶囊输入框，回车发送、Shift+回车换行。',
-            footer: model.error ? null : '默认 100% · 自动保存，启动时恢复上次大小',
+            description: tr('显示大小在此调整并自动保存；桌宠右键可弹出快捷胶囊输入框，回车发送、Shift+回车换行。', 'Adjust display size here with auto-save; right-click the desktop pet for the quick capsule input (Enter to send, Shift+Enter for newline).', locale),
+            footer: model.error ? null : tr('默认 100% · 自动保存，启动时恢复上次大小', 'Default 100% · Auto-saved and restored on startup', locale),
           },
             h(NewMateSizeControl, {
               value: model.scale === null || model.scale === undefined ? 1 : model.scale,
               onChange: model.save,
               disabled: model.scale === null || model.scale === undefined,
-              title: '显示大小',
+              title: tr('显示大小', 'Display Size', locale),
             }),
             model.error ? h(ConfigNote, { tone: 'error' }, model.error) : null);
         }
@@ -3273,26 +3453,52 @@ function readPageGlobals() {
          * `<root>/core/auto-update.json`, and it is surfaced HERE — inside 版本管理, only when the
          * user opens this page — rather than as a notice, which is what 不通知 rules out.
          */
-        function autoUpdateLine(state) {
+        function autoUpdateLine(state, locale = getLocale()) {
           if (!state || typeof state !== 'object' || !state.outcome) return '';
           const at = typeof state.checkedAt === 'string'
             ? state.checkedAt.replace('T', ' ').replace(/\..*$/, '').slice(0, 16)
             : '';
           const words = {
-            installed: () =>
+            installed: () => tr(
               '已安装 ' + (state.from || '?') + (state.to ? ' → ' + state.to : '') +
               (state.pendingRestart === false ? '' : '，重启 DSH 后生效'),
-            awaiting_restart: () => '磁盘上已是 ' + (state.latest || '最新版') + '，重启 DSH 后生效',
-            installed_current: () => '已是最新 ' + (state.latest || ''),
-            installed_ahead: () => '本地 ' + (state.installed || '') + ' 比 npm 的 ' + (state.latest || '') + ' 新，没有降级',
-            check_failed: () => '检查没有完成（' + (state.detail || 'npm 无响应') + '）',
-            install_failed: () => '安装没有完成（' + (state.detail || '未知原因') + '）',
-            install_refused: () => '宿主拒绝了这次安装（' + (state.application || '未说明') + '）',
-            version_unreadable: () => '版本号无法比较，没有更新',
+              'Installed ' + (state.from || '?') + (state.to ? ' → ' + state.to : '') +
+              (state.pendingRestart === false ? '' : '; takes effect after restarting DSH'),
+              locale,
+            ),
+            awaiting_restart: () => tr(
+              '磁盘上已是 ' + (state.latest || '最新版') + '，重启 DSH 后生效',
+              (state.latest || 'Latest') + ' is already installed on disk; restart DSH to apply',
+              locale,
+            ),
+            installed_current: () => tr('已是最新 ' + (state.latest || ''), 'Already up to date (' + (state.latest || '') + ')', locale),
+            installed_ahead: () => tr(
+              '本地 ' + (state.installed || '') + ' 比 npm 的 ' + (state.latest || '') + ' 新，没有降级',
+              'Local ' + (state.installed || '') + ' is newer than npm ' + (state.latest || '') + '; skipped downgrade',
+              locale,
+            ),
+            check_failed: () => tr(
+              '检查没有完成（' + (state.detail || 'npm 无响应') + '）',
+              'Check did not complete (' + (state.detail || 'npm unreachable') + ')',
+              locale,
+            ),
+            install_failed: () => tr(
+              '安装没有完成（' + (state.detail || '未知原因') + '）',
+              'Install did not complete (' + (state.detail || 'unknown error') + ')',
+              locale,
+            ),
+            install_refused: () => tr(
+              '宿主拒绝了这次安装（' + (state.application || '未说明') + '）',
+              'Host refused install (' + (state.application || 'unspecified') + ')',
+              locale,
+            ),
+            version_unreadable: () => tr('版本号无法比较，没有更新', 'Uncomparable version string; update skipped', locale),
           };
           const say = words[String(state.outcome)];
           if (!say) return '';
-          return '上次启动检查' + (at ? '（' + at + '）' : '') + '：' + say() + '。';
+          return locale === 'en'
+            ? 'Last startup check' + (at ? ' (' + at + ')' : '') + ': ' + say() + '.'
+            : '上次启动检查' + (at ? '（' + at + '）' : '') + '：' + say() + '。';
         }
 
         /**
@@ -3304,24 +3510,35 @@ function readPageGlobals() {
          * bare package name — never another package's — and this line is where the user can see
          * that it happened. Silence means nothing needed doing, which is the normal case.
          */
-        function releaseAgeLine(receipt) {
+        function releaseAgeLine(receipt, locale = getLocale()) {
           if (!receipt || typeof receipt !== 'object') return '';
           const at = typeof receipt.at === 'string'
             ? receipt.at.replace('T', ' ').replace(/\..*$/, '').slice(0, 16)
             : '';
           if (receipt.ok === true && receipt.changed === true) {
             const removed = Array.isArray(receipt.removed) ? receipt.removed.length : 0;
-            return 'pnpm 发布年龄豁免' + (at ? '（' + at + '）' : '') + '：已把 profile 的条目收窄为只豁免本插件' +
-              (removed > 0 ? '，替换掉 ' + removed + ' 条按版本写死的旧条目' : '') +
-              '；其他插件与 DSH 的更新不再被本插件的发布时间挡住。';
+            return tr(
+              'pnpm 发布年龄豁免' + (at ? '（' + at + '）' : '') + '：已把 profile 的条目收窄为只豁免本插件' +
+                (removed > 0 ? '，替换掉 ' + removed + ' 条按版本写死的旧条目' : '') +
+                '；其他插件与 DSH 的更新不再被本插件的发布时间挡住。',
+              'pnpm release-age exemption' + (at ? ' (' + at + ')' : '') + ': narrowed profile rule to this plugin only' +
+                (removed > 0 ? ', replacing ' + removed + ' pinned version entries' : '') +
+                '; updates for DSH and other plugins are no longer blocked by this package age.',
+              locale,
+            );
           }
           if (receipt.ok === false) {
-            return 'pnpm 发布年龄豁免未能确认：' + (receipt.reason || '未知原因') + '。本插件更新可能被发布年龄策略暂缓。';
+            return tr(
+              'pnpm 发布年龄豁免未能确认：' + (receipt.reason || '未知原因') + '。本插件更新可能被发布年龄策略暂缓。',
+              'pnpm release-age exemption unconfirmed: ' + (receipt.reason || 'unknown reason') + '. Plugin updates may be delayed by release-age policy.',
+              locale,
+            );
           }
           return '';
         }
 
         function ConfigUpdateCard({ model }) {
+          const locale = useLocale();
           // true / false / null. null means the route has not answered for this switch: it is
           // disabled and says so, instead of showing "off" for a value nobody read.
           const autoUpdate = model.autoUpdate;
@@ -3329,35 +3546,39 @@ function readPageGlobals() {
           const locked = !known || model.autoUpdateEditable === false || model.autoUpdateBusy === true;
           return h(ConfigCard, {
             title: 'Newmark Core',
-            description: '统一更新五个组件，重启后任务由 heartBeat 接续。',
+            description: tr('统一更新五个组件，重启后任务由 heartBeat 接续。', 'Updates all five components together; heartBeat resumes pending work after restart.', locale),
           },
             h('div', { className: 'nmc-actions' },
-              h(ConfigButton, { variant: 'outline', disabled: model.busy, onClick: model.check }, model.busy ? '处理中…' : '检查更新')),
+              h(ConfigButton, { variant: 'outline', disabled: model.busy, onClick: model.check }, model.busy ? tr('处理中…', 'Working…', locale) : tr('检查更新', 'Check for Updates', locale))),
             h('hr', { className: 'nmc-rule' }),
             h(ConfigSwitch, {
               id: 'nmc-auto-update',
-              label: '启动时自动更新',
+              label: tr('启动时自动更新', 'Auto-update on startup', locale),
               checked: autoUpdate === true,
               disabled: locked,
               onChange: value => model.saveAutoUpdate?.(value),
             }),
-            h(ConfigNote, null, '开启后每次启动都会静默检查 npm 最新版：有新版本就装好，不重启、不弹窗、不发消息；你下次重启 DSH 时生效。'),
-            !known ? h(ConfigNote, null, '这一项还没有从宿主读到，暂不能修改。') : null,
+            h(ConfigNote, null, tr('开启后每次启动都会静默检查 npm 最新版：有新版本就装好，不重启、不弹窗、不发消息；你下次重启 DSH 时生效。', 'Silently checks npm on startup and installs new versions in the background without restarting, popping dialogs, or messaging; takes effect on your next DSH restart.', locale)),
+            !known ? h(ConfigNote, null, tr('这一项还没有从宿主读到，暂不能修改。', 'This option has not been read from the host yet and cannot be edited.', locale)) : null,
             known && model.autoUpdateEditable === false
-              ? h(ConfigNote, null, '当前 profile 的配置编辑器不可用，这个开关无法写入；检查更新按钮不受影响。')
+              ? h(ConfigNote, null, tr('当前 profile 的配置编辑器不可用，这个开关无法写入；检查更新按钮不受影响。', 'The profile config editor is unavailable, so this toggle cannot be saved; the Check for Updates button is unaffected.', locale))
               : null,
-            autoUpdateLine(model.autoUpdateReceipt) ? h(ConfigNote, null, autoUpdateLine(model.autoUpdateReceipt)) : null,
-            releaseAgeLine(model.releaseAgeReceipt) ? h(ConfigNote, null, releaseAgeLine(model.releaseAgeReceipt)) : null,
+            autoUpdateLine(model.autoUpdateReceipt, locale) ? h(ConfigNote, null, autoUpdateLine(model.autoUpdateReceipt, locale)) : null,
+            releaseAgeLine(model.releaseAgeReceipt, locale) ? h(ConfigNote, null, releaseAgeLine(model.releaseAgeReceipt, locale)) : null,
             model.autoUpdateError ? h(ConfigNote, { tone: 'error' }, model.autoUpdateError) : null,
             h(ConfigNote, null, model.message),
             model.prompt && UpdateModal
               ? h(UpdateModal, {
-                  open: true, title: '更新 Newmark Core', closeLabel: '取消',
+                  open: true, title: tr('更新 Newmark Core', 'Update Newmark Core', locale), closeLabel: tr('取消', 'Cancel', locale),
                   onClose: () => model.decide(false),
-                  description: '当前 ' + model.prompt.current + ' → 最新 ' + model.prompt.latest + '。所有组件将一并更新；安装成功后会结束当前 DSH 及其任务进程并重新启动。',
+                  description: tr(
+                    '当前 ' + model.prompt.current + ' → 最新 ' + model.prompt.latest + '。所有组件将一并更新；安装成功后会结束当前 DSH 及其任务进程并重新启动。',
+                    'Current ' + model.prompt.current + ' → Latest ' + model.prompt.latest + '. All components will update together; once installed, DSH and its task processes will restart.',
+                    locale,
+                  ),
                   footer: h(React.Fragment, null,
-                    h(ConfigButton, { variant: 'outline', onClick: () => model.decide(false) }, '取消'),
-                    h(ConfigButton, { variant: 'primary', onClick: () => model.decide(true) }, '更新并重启')),
+                    h(ConfigButton, { variant: 'outline', onClick: () => model.decide(false) }, tr('取消', 'Cancel', locale)),
+                    h(ConfigButton, { variant: 'primary', onClick: () => model.decide(true) }, tr('更新并重启', 'Update and Restart', locale))),
                 })
               : null);
         }
@@ -3375,25 +3596,33 @@ function readPageGlobals() {
           {
             id: 'runtime',
             title: '核心运行',
+            titleEn: 'Runtime',
             summary: '组件开关与模型准用',
+            summaryEn: 'Component switches and approved model',
             items: ['components', 'model'],
           },
           {
             id: 'companion',
             title: '陪伴与互动',
+            titleEn: 'Companion',
             summary: '主动陪伴、静默与监控',
+            summaryEn: 'Proactivity, quiet hours, and watch',
             items: ['companion-proactive', 'companion-quiet', 'companion-watch'],
           },
           {
             id: 'channels',
             title: '通道与外观',
+            titleEn: 'Channels & Look',
             summary: '微信通道与桌面助手',
+            summaryEn: 'WeChat channel and desktop assistant',
             items: ['wechat', 'desktop'],
           },
           {
             id: 'system',
             title: '系统与更新',
+            titleEn: 'System & Updates',
             summary: '版本检查与自动更新',
+            summaryEn: 'Version checks and auto-update',
             items: ['update'],
           },
         ];
@@ -3403,8 +3632,11 @@ function readPageGlobals() {
           components: {
             group: 'runtime',
             label: '组件管理',
+            labelEn: 'Components',
             title: '组件管理',
+            titleEn: 'Components',
             note: '五个组件同装同卸，开关立即生效。',
+            noteEn: 'All five components install together; toggles take effect immediately.',
             badge: model => {
               const states = ['memoryLab', 'computerUse', 'agentApi', 'newMate', 'heartBeat'].map(key => model.components.on(key));
               if (states.some(value => value === null || value === undefined)) return '';
@@ -3415,51 +3647,72 @@ function readPageGlobals() {
           model: {
             group: 'runtime',
             label: '准用模型',
+            labelEn: 'Approved Model',
             title: '准用模型',
+            titleEn: 'Approved Model',
             note: '运行用哪个模型由这里决定；未准用时拒绝运行。',
+            noteEn: 'Selects the model used for runs; runs are refused until approved.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigModelCard, { model: model.model })),
           },
           'companion-proactive': {
             group: 'companion',
             label: '主动陪伴',
+            labelEn: 'Proactivity',
             title: '主动陪伴',
+            titleEn: 'Proactive Companion',
             note: '控制是否主动发起对话、频率与临时暂停；与 DSH 工作区会话无关。',
+            noteEn: 'Controls proactive check-ins, pace, and temporary pause; separate from DSH workspace chats.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigProactiveCard, { model: model.companion })),
           },
           'companion-quiet': {
             group: 'companion',
             label: '静默时段',
+            labelEn: 'Quiet Hours',
             title: '静默时段',
+            titleEn: 'Quiet Hours',
             note: '设置按半小时划分的北京时间免打扰窗口。',
+            noteEn: 'Configure the 30-minute-step Beijing-time Do Not Disturb window.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigQuietCard, { model: model.companion })),
           },
           'companion-watch': {
             group: 'companion',
             label: '工作区监控',
+            labelEn: 'Workspace Watch',
             title: '工作区监控',
+            titleEn: 'Workspace Watch',
             note: '定期对比工作区文件变动元数据，不读取文件内容。',
+            noteEn: 'Periodically compares workspace file metadata without reading file contents.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigWatchCard, { model: model.companion })),
           },
           wechat: {
             group: 'channels',
             label: '微信 ClawBot',
+            labelEn: 'WeChat ClawBot',
             title: '微信 ClawBot',
+            titleEn: 'WeChat ClawBot',
             note: '通过扫码将手机微信连接到 NewMate 对话。',
-            badge: model => wechatPhaseText(model.companion?.wechat),
+            noteEn: 'Pair mobile WeChat to the NewMate conversation via QR code.',
+            badge: (model, locale = getLocale()) => wechatPhaseText(model.companion?.wechat, locale),
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigWechatCard, { model: model.companion })),
           },
           desktop: {
             group: 'channels',
             label: '桌面助手',
+            labelEn: 'Desktop Pet',
             title: '桌面助手',
+            titleEn: 'Desktop Assistant',
             note: '桌宠的显示大小，与陪伴开关分开。',
+            noteEn: 'Display scale of the desktop pet, independent of companion toggles.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigDesktopCard, { model: model.desktop })),
           },
           update: {
             group: 'system',
             label: '版本管理',
+            labelEn: 'Updates',
             title: '版本管理',
+            titleEn: 'Updates & Version',
             note: '一个 tarball、一次重启，以及启动静默更新设置。',
+            noteEn: 'Single-tarball updates, coordinated restart, and silent startup update checks.',
             render: model => h('div', { className: 'nmc-grid' }, h(ConfigUpdateCard, { model: model.update })),
           },
         };
@@ -3474,18 +3727,23 @@ function readPageGlobals() {
         const CONFIG_MOUNTS = {
           plugin: {
             title: 'Newmark2DSH',
+            titleEn: 'Newmark2DSH',
             subtitle: '按多级分类整理组件、模型、陪伴、通道与版本更新；与 NewMate 设置页共享同一份配置目录。',
+            subtitleEn: 'Manage components, approved model, companion, channels, and updates; shares the same menu with NewMate Settings.',
             suppressRows: true,
           },
           newmate: {
             title: 'NewMate 设置',
+            titleEn: 'NewMate Settings',
             subtitle: '与 DSH 插件配置页（Newmark Core → 配置）共享同一套多级菜单：任一处修改都会实时同步。',
+            subtitleEn: 'Shares the same settings menu with the DSH plugin config page (Newmark Core → Config); changes sync immediately.',
             suppressRows: false,
           },
         };
 
         /** One multi-level settings surface, rendered from the shared catalogue. */
         function ConfigSurface({ mount, core, companion, actions }) {
+          const locale = useLocale();
           const spec = CONFIG_MOUNTS[mount] || CONFIG_MOUNTS.plugin;
           const model = { ...core, companion };
           const [activeId, setActiveId] = React.useState(CONFIG_SECTION_ORDER[0]);
@@ -3518,7 +3776,12 @@ function readPageGlobals() {
             }
           };
 
-          const navigation = h('nav', { className: 'nmc-nav', 'aria-label': '设置菜单' },
+          const groupTitle = group => tr(group.title, group.titleEn || group.title, locale);
+          const itemLabel = item => tr(item.label, item.labelEn || item.label, locale);
+          const sectionTitle = item => tr(item.title, item.titleEn || item.title, locale);
+          const sectionNote = item => tr(item.note, item.noteEn || item.note, locale);
+
+          const navigation = h('nav', { className: 'nmc-nav', 'aria-label': tr('设置菜单', 'Settings menu', locale) },
             ...CONFIG_MENU.map(group => {
               const isGroupActive = activeGroup.id === group.id;
               const isExpanded = expandedGroups[group.id] !== false;
@@ -3531,14 +3794,14 @@ function readPageGlobals() {
                   'aria-expanded': isExpanded,
                   onClick: () => clickGroup(group),
                 },
-                  h('span', { className: 'nmc-nav-l1-title' }, group.title),
+                  h('span', { className: 'nmc-nav-l1-title' }, groupTitle(group)),
                   h('span', { className: 'nmc-nav-chevron', 'aria-hidden': true }, isExpanded ? '▾' : '▸')),
                 isExpanded
                   ? h('ul', { className: 'nmc-nav-l2-list' },
                       ...group.items.map(id => {
                         const item = CONFIG_SECTIONS[id];
                         const isActive = id === currentId;
-                        const badgeText = typeof item.badge === 'function' ? item.badge(model) : '';
+                        const badgeText = typeof item.badge === 'function' ? item.badge(model, locale) : '';
                         return h('li', { key: id },
                           h('button', {
                             type: 'button',
@@ -3547,25 +3810,25 @@ function readPageGlobals() {
                             'aria-current': isActive ? 'page' : undefined,
                             onClick: () => selectItem(id),
                           },
-                            h('span', null, item.label),
+                            h('span', null, itemLabel(item)),
                             badgeText ? h('span', { className: 'nmc-nav-badge' }, badgeText) : null));
                       }))
                   : null);
             }));
 
           const stageHead = h('div', { className: 'nmc-stage-head' },
-            h('nav', { className: 'nmc-crumb', 'aria-label': '当前路径' },
-              h('span', null, '设置'),
+            h('nav', { className: 'nmc-crumb', 'aria-label': tr('当前路径', 'Breadcrumb', locale) },
+              h('span', null, tr('设置', 'Settings', locale)),
               h('span', { className: 'nmc-crumb-sep', 'aria-hidden': true }, '/'),
               h('button', {
                 type: 'button',
                 className: 'nmc-crumb-link',
                 onClick: () => selectItem(activeGroup.items[0]),
-              }, activeGroup.title),
+              }, groupTitle(activeGroup)),
               h('span', { className: 'nmc-crumb-sep', 'aria-hidden': true }, '/'),
-              h('span', { className: 'nmc-crumb-current' }, activeSection.label)),
+              h('span', { className: 'nmc-crumb-current' }, itemLabel(activeSection))),
             activeGroup.items.length > 1
-              ? h('div', { className: 'nmc-subtabs', role: 'tablist', 'aria-label': activeGroup.title },
+              ? h('div', { className: 'nmc-subtabs', role: 'tablist', 'aria-label': groupTitle(activeGroup) },
                   ...activeGroup.items.map(id =>
                     h('button', {
                       key: id,
@@ -3575,19 +3838,19 @@ function readPageGlobals() {
                       'data-config-subtab': id,
                       'aria-selected': id === currentId,
                       onClick: () => selectItem(id),
-                    }, CONFIG_SECTIONS[id].label)))
+                    }, itemLabel(CONFIG_SECTIONS[id]))))
               : null);
 
           return h(ConfigPage, {
-            title: spec.title,
-            subtitle: spec.subtitle,
+            title: tr(spec.title, spec.titleEn || spec.title, locale),
+            subtitle: tr(spec.subtitle, spec.subtitleEn || spec.subtitle, locale),
             mark: h('span', { className: 'nmc-mark' }, 'N'),
             suppressRows: spec.suppressRows,
             actions: actions || [],
             navigation,
             stageHead,
             sections: [
-              h(ConfigSection, { key: currentId, id: currentId, title: activeSection.title, note: activeSection.note }, activeSection.render(model)),
+              h(ConfigSection, { key: currentId, id: currentId, title: sectionTitle(activeSection), note: sectionNote(activeSection) }, activeSection.render(model)),
             ],
           });
         }
@@ -3614,7 +3877,7 @@ function readPageGlobals() {
           const [applied, setApplied] = React.useState({});
           const [loaded, setLoaded] = React.useState(false);
           const [hostCompose, setHostCompose] = React.useState(null);
-          const [updateMessage, setUpdateMessage] = React.useState('所有组件随 Newmark Core 统一更新。');
+          const [updateMessage, setUpdateMessage] = React.useState('');
           const [updateBusy, setUpdateBusy] = React.useState(false);
           const [updatePrompt, setUpdatePrompt] = React.useState(null);
           /**
@@ -3778,7 +4041,7 @@ function readPageGlobals() {
                 control.pending = null;
                 const response = await fetch('/newmark-core/components', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ component: 'newMate', sizeMultiplier: next }) });
                 const result = await response.json();
-                if (!response.ok || !result.ok) throw Error(result.error || '大小保存失败');
+                if (!response.ok || !result.ok) throw Error(result.error || tr('大小保存失败', 'Failed to save display scale'));
                 if (control.live) setPetError('');
               }
             } catch (error) { if (control.live) setPetError(error.message); control.pending = null; }
@@ -3809,7 +4072,7 @@ function readPageGlobals() {
                     result.httpStatus ? 'HTTP ' + result.httpStatus : null,
                     result.error ? String(result.error) : null,
                     result.detail ? String(result.detail) : null,
-                  ].filter(Boolean).join(' · ') || '保存失败');
+                  ].filter(Boolean).join(' · ') || tr('保存失败', 'Failed to save'));
                 }
                 return readState();
               })
@@ -3825,38 +4088,44 @@ function readPageGlobals() {
             let requested = false;
             try {
               const manager = coreUpdateManager;
-              if (!manager) throw new Error('当前宿主的插件管理服务尚未就绪');
+              if (!manager) throw new Error(tr('当前宿主的插件管理服务尚未就绪', 'Plugin manager service on host is not ready yet'));
               const response = await fetch('/newmark-core/update', { cache: 'no-store', credentials: 'same-origin' });
-              if (response.status === 404 || response.status === 405) throw new Error('当前宿主尚未加载更新接口，请完全退出并重启 DSH');
-              if (response.status === 401 || response.status === 403) throw new Error('当前页面认证已失效，请重新打开 DSH 插件配置页');
+              if (response.status === 404 || response.status === 405) throw new Error(tr('当前宿主尚未加载更新接口，请完全退出并重启 DSH', 'Update route is not loaded on host yet; please fully quit and restart DSH'));
+              if (response.status === 401 || response.status === 403) throw new Error(tr('当前页面认证已失效，请重新打开 DSH 插件配置页', 'Page session expired; please reopen the DSH plugin config page'));
               const text = await response.text();
-              if (!text.trim()) throw new Error('更新接口返回空响应（HTTP ' + response.status + '），请完全重启 DSH 后重试');
+              if (!text.trim()) throw new Error(tr('更新接口返回空响应（HTTP ' + response.status + '），请完全重启 DSH 后重试', 'Update route returned an empty response (HTTP ' + response.status + '); please fully restart DSH and retry'));
               let latest;
               try { latest = JSON.parse(text); }
-              catch { throw new Error('更新接口返回非 JSON 响应（HTTP ' + response.status + '），请完全重启 DSH 后重试'); }
-              if (!response.ok || !latest.ok) throw new Error(latest.error || '无法查询最新版');
+              catch { throw new Error(tr('更新接口返回非 JSON 响应（HTTP ' + response.status + '），请完全重启 DSH 后重试', 'Update route returned non-JSON response (HTTP ' + response.status + '); please fully restart DSH and retry')); }
+              if (!response.ok || !latest.ok) throw new Error(latest.error || tr('无法查询最新版', 'Unable to query latest version'));
               const installed = await manager.listBundles();
-              if (!installed.ok) throw new Error(installed.error?.message || '无法读取已安装版本');
+              if (!installed.ok) throw new Error(installed.error?.message || tr('无法读取已安装版本', 'Unable to read installed version'));
               const currentVersion = installed.value.find(bundle => bundle.name === 'newmark2dsh')?.version;
               if (/^\d+\.\d+\.\d+$/.test(currentVersion || '')) {
                 const currentParts = currentVersion.split('.').map(Number), nextParts = latest.latest.split('.').map(Number);
                 const different = currentParts.findIndex((part, index) => part !== nextParts[index]);
                 if (different >= 0 && currentParts[different] > nextParts[different]) {
-                  setUpdateMessage('已安装 ' + currentVersion + '，官方 latest 暂为 ' + latest.latest + '；未执行降级。');
+                  setUpdateMessage(tr(
+                    '已安装 ' + currentVersion + '，官方 latest 暂为 ' + latest.latest + '；未执行降级。',
+                    'Installed ' + currentVersion + ' is newer than published latest ' + latest.latest + '; skipped downgrade.',
+                  ));
                   return;
                 }
               }
               if (currentVersion === latest.latest) {
-                setUpdateMessage('已安装最新版本 ' + latest.latest + '；若刚完成更新，请完全重启 DSH。');
+                setUpdateMessage(tr(
+                  '已安装最新版本 ' + latest.latest + '；若刚完成更新，请完全重启 DSH。',
+                  'Latest version ' + latest.latest + ' is already installed; if you just updated, please fully restart DSH.',
+                ));
                 return;
               }
-              if (!UpdateModal || !UpdateButton) throw new Error('当前宿主的确认弹窗组件不可用');
-              setUpdateMessage('发现新版本 ' + latest.latest + '，等待确认。');
+              if (!UpdateModal || !UpdateButton) throw new Error(tr('当前宿主的确认弹窗组件不可用', 'Host confirmation modal component is unavailable'));
+              setUpdateMessage(tr('发现新版本 ' + latest.latest + '，等待确认。', 'Found new version ' + latest.latest + ', awaiting confirmation.'));
               const confirmed = await new Promise(resolve => {
                 updateDecision.current = resolve;
                 setUpdatePrompt({ current: currentVersion || latest.current, latest: latest.latest });
               });
-              if (!confirmed) { setUpdateMessage('已取消更新。'); return; }
+              if (!confirmed) { setUpdateMessage(tr('已取消更新。', 'Update cancelled.')); return; }
               const restartRequest = async input => {
                 const answer = await fetch('/newmark-core/update', {
                   method: 'POST', credentials: 'same-origin',
@@ -3865,12 +4134,12 @@ function readPageGlobals() {
                 });
                 const body = await answer.text();
                 let result;
-                try { result = JSON.parse(body); } catch { throw new Error('重启辅助宿主返回无效响应'); }
-                if (!answer.ok || !result.ok) throw new Error(result.error || '重启辅助宿主未就绪');
+                try { result = JSON.parse(body); } catch { throw new Error(tr('重启辅助宿主返回无效响应', 'Restart helper host returned an invalid response')); }
+                if (!answer.ok || !result.ok) throw new Error(result.error || tr('重启辅助宿主未就绪', 'Restart helper host not ready'));
                 return result;
               };
               const restart = await restartRequest({ action: 'prepare', version: latest.latest });
-              setUpdateMessage('正在更新 Newmark Core 至 ' + latest.latest + '…');
+              setUpdateMessage(tr('正在更新 Newmark Core 至 ' + latest.latest + '…', 'Updating Newmark Core to ' + latest.latest + '…'));
               requested = true;
               // The authoritative tarball names exactly the selected release, but it does NOT
               // exempt it from pnpm's release-age policy: MEASURED 2026-11-19, installing this
@@ -3881,19 +4150,22 @@ function readPageGlobals() {
               const answer = await manager.installBundle(latest.tarball, {
                 enabled: true, registry: latest.registry, requestId: crypto.randomUUID(),
               });
-              if (!answer.ok) throw new Error(answer.error?.message || '安装结果不可用，请查看 DSH 插件管理记录');
+              if (!answer.ok) throw new Error(answer.error?.message || tr('安装结果不可用，请查看 DSH 插件管理记录', 'Install result unavailable; please inspect DSH plugin manager logs'));
               const receipt = answer.value;
               if (!['applied', 'restart-required'].includes(receipt.application)) {
-                throw new Error(receipt.error?.diagnostic || '安装返回状态：' + receipt.application);
+                throw new Error(receipt.error?.diagnostic || tr('安装返回状态：', 'Install returned status: ') + receipt.application);
               }
               const after = await manager.listBundles();
               if (!after.ok || after.value.find(bundle => bundle.name === 'newmark2dsh')?.version !== latest.latest) {
-                throw new Error('安装后的版本核验未通过，请查看 DSH 插件管理记录');
+                throw new Error(tr('安装后的版本核验未通过，请查看 DSH 插件管理记录', 'Post-install version verification failed; please inspect DSH plugin manager logs'));
               }
-              setUpdateMessage('已安装 ' + latest.latest + '，正在完整重启 DSH…');
+              setUpdateMessage(tr('已安装 ' + latest.latest + '，正在完整重启 DSH…', 'Installed ' + latest.latest + '; performing full DSH restart…'));
               await restartRequest({ action: 'restart', ticket: restart.ticket });
             } catch (error) {
-              setUpdateMessage((requested ? '更新未确认' : '更新失败') + '：' + (error.message || error) + '。未回退旧版本。');
+              setUpdateMessage(tr(
+                (requested ? '更新未确认' : '更新失败') + '：' + (error.message || error) + '。未回退旧版本。',
+                (requested ? 'Update unconfirmed' : 'Update failed') + ': ' + (error.message || error) + '. Previous version was not rolled back.',
+              ));
             } finally { updateLock.current = false; setUpdateBusy(false); }
           };
 
@@ -3905,10 +4177,11 @@ function readPageGlobals() {
             return payload ? false : null;
           };
           const note = (key, running) => {
-            if (key === 'core') return payload && payload.root ? payload.root : 'no snapshot on this page';
+            const locale = getLocale();
+            if (key === 'core') return payload && payload.root ? payload.root : tr('当前页面无快照', 'no snapshot on this page', locale);
             if (key === 'computerUse') {
               return running
-                ? lease ? (lease.held ? 'lease held by ' + (lease.ownerId || 'unknown') : 'loaded, lease free') : 'loaded, lease state unavailable'
+                ? lease ? (lease.held ? tr('租约占用：', 'lease held by ', locale) + (lease.ownerId || 'unknown') : tr('已加载，租约空闲', 'loaded, lease free', locale)) : tr('已加载，租约状态不可用', 'loaded, lease state unavailable', locale)
                 : 'not loaded';
             }
             const entry = CONFIG_COMPONENTS.find(row => row.key === key) || {};
@@ -3920,7 +4193,7 @@ function readPageGlobals() {
             model: { state: modelState, busy: modelBusy, error: modelError, save: saveModel, loaded },
             desktop: { scale: petScale, error: petError, save: savePetScale },
             update: {
-              message: updateMessage, busy: updateBusy, check: updateCore, prompt: updatePrompt, decide: decideUpdate,
+              message: updateMessage || tr('所有组件随 Newmark Core 统一更新。', 'All components update together with Newmark Core.', getLocale()), busy: updateBusy, check: updateCore, prompt: updatePrompt, decide: decideUpdate,
               autoUpdate, autoUpdateEditable, autoUpdateReceipt, autoUpdateBusy, autoUpdateError, saveAutoUpdate,
               releaseAgeReceipt,
             },
@@ -3941,7 +4214,7 @@ function readPageGlobals() {
           const read = async () => {
             const response = await fetch('/newmark-newmate', { cache: 'no-store' });
             const body = await response.json();
-            if (!response.ok || !body.ok) throw Error(body.error || '读取失败');
+            if (!response.ok || !body.ok) throw Error(body.error || tr('读取失败', 'Read failed'));
             setSnapshot(body);
             return body;
           };
@@ -3957,7 +4230,7 @@ function readPageGlobals() {
               body: JSON.stringify(input),
             });
             const body = await response.json();
-            if (!response.ok || !body.ok) throw Error(body.error || '提交失败');
+            if (!response.ok || !body.ok) throw Error(body.error || tr('提交失败', 'Submit failed'));
             return body;
           };
           const write = async input => {
@@ -3979,20 +4252,28 @@ function readPageGlobals() {
         }
 
         /** How WeChat's own state reads in one word; the long sentence lives in wechatHint. */
-        function wechatPhaseText(wechat) {
-          if (!wechat || !wechat.phase || wechat.phase === 'disconnected') return '未连接';
-          if (wechat.phase === 'connected') return '已连接';
-          if (wechat.phase === 'waiting_scan') return '等待扫码…';
-          if (wechat.phase === 'error') return '出错 ' + (wechat.error || '');
-          return '未连接';
+        function wechatPhaseText(wechat, locale = getLocale()) {
+          if (!wechat || !wechat.phase || wechat.phase === 'disconnected') return tr('未连接', 'Disconnected', locale);
+          if (wechat.phase === 'connected') return tr('已连接', 'Connected', locale);
+          if (wechat.phase === 'waiting_scan') return tr('等待扫码…', 'Waiting for scan…', locale);
+          if (wechat.phase === 'error') return tr('出错 ', 'Error: ', locale) + (wechat.error || '');
+          return tr('未连接', 'Disconnected', locale);
         }
 
         /** What a connection means while it is being made and after it is. */
-        function wechatHint(wechat) {
+        function wechatHint(wechat, locale = getLocale()) {
           if (!wechat || !wechat.connected) {
-            return '未连接。点「发起连接」弹出二维码；绑定信息只保存在本机，重启后自动恢复；点「重新连接」会清除旧登录并重新扫码。';
+            return tr(
+              '未连接。点「发起连接」弹出二维码；绑定信息只保存在本机，重启后自动恢复；点「重新连接」会清除旧登录并重新扫码。',
+              'Disconnected. Click "Connect" for a QR code; pairing credentials stay local and auto-restore on restart; "Reconnect" clears the previous login and asks for a new scan.',
+              locale,
+            );
           }
-          return '已连接。微信里发来的话等于你在页面上发信（运行中同样插入引导）；发来的图片、视频与文件也会存到本机，和页面上传共用同一套存储（图片与文档本身不解析，只按名称与字节数转述）。NewMate 的最终回复只以纯文字气泡发回微信，不转发思考、工具或主动消息。';
+          return tr(
+            '已连接。微信里发来的话等于你在页面上发信（运行中同样插入引导）；发来的图片、视频与文件也会存到本机，和页面上传共用同一套存储（图片与文档本身不解析，只按名称与字节数转述）。NewMate 的最终回复只以纯文字气泡发回微信，不转发思考、工具或主动消息。',
+            'Connected. Messages sent from WeChat enter the same NewMate conversation (steering active runs identically); received images, videos, and files are stored locally alongside web uploads (described by filename and byte size without content parsing). Only final plain-text replies are sent back to WeChat; thoughts, tool calls, and proactive pings are not forwarded.',
+            locale,
+          );
         }
 
         /**
@@ -4010,6 +4291,7 @@ function readPageGlobals() {
          * locked in — this page can open the other, and both are built from one list.
          */
         function NewmarkConfigPanel() {
+          const locale = useLocale();
           const openNewMate = openNewMateSeat;
           const core = useCoreSurface();
           const companion = useCompanionSurface();
@@ -4019,7 +4301,7 @@ function readPageGlobals() {
             companion,
             actions: [
               openNewMate
-                ? h(ConfigButton, { variant: 'outline', onClick: openNewMate, title: '在 NewMate 里打开同一份设置' }, 'NewMate 设置')
+                ? h(ConfigButton, { variant: 'outline', onClick: openNewMate, title: tr('在 NewMate 里打开同一份设置', 'Open the same settings inside NewMate', locale) }, tr('NewMate 设置', 'NewMate Settings', locale))
                 : null,
             ],
           });
@@ -4034,6 +4316,7 @@ function readPageGlobals() {
          * hook the plugin page uses — a switch here and a switch there are one switch.
          */
         function NewMateSettingsView({ state, act, busy, error, onBack }) {
+          const locale = useLocale();
           const core = useCoreSurface();
           const settings = (state && state.settings) || {};
           const watch = (state && state.watch) || {};
@@ -4048,7 +4331,7 @@ function readPageGlobals() {
               mount: 'newmate',
               core,
               companion,
-              actions: [h(ConfigButton, { variant: 'outline', onClick: onBack }, '返回 NewMate')],
+              actions: [h(ConfigButton, { variant: 'outline', onClick: onBack }, tr('返回 NewMate', 'Back to NewMate', locale))],
             }));
         }
         // ------------------------------------------------------------ the config page

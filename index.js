@@ -1,4 +1,5 @@
 import { readNewMateSettings, writeNewMateSettings } from './lib/newmate-settings.js';
+import { createHostLocale } from './lib/locale.js';
 /**
  * Newmark Core — the **core component**.
  *
@@ -210,7 +211,7 @@ const COMPONENTS = {
     // core the button now drives — and it is stated here for the same reason agent-api's
     // `timeoutMs` is: the app's real numbers belong where the component is composed. The
     // deterministic half beside it takes milliseconds; this is the part that takes turns.
-    config: (root) => ({ root, language: 'auto', reindexOnRender: true, judgementTimeoutMs: 300000 }),
+    config: (root, source = {}) => ({ root, language: 'auto', reindexOnRender: true, judgementTimeoutMs: 300000, locale: source?.locale }),
   },
   computerUse: {
     load: () => import('./components/computeruse/index.js'),
@@ -254,9 +255,10 @@ const COMPONENT_GLOBALS = {
 
 export function apply(ctx, config) {
   if (process.platform === 'win32') installOfficialCuOverlay(ctx);
+  const hostLocale = createHostLocale(ctx);
   const root = resolveRoot(config);
   const restart = () => {
-    if (!service.heartBeat) throw Error('heartBeat 组件未启用，无法交托更新后重启任务');
+    if (!service.heartBeat) throw Error(hostLocale.pick('heartBeat 组件未启用，无法交托更新后重启任务', 'heartBeat component is disabled; cannot schedule post-update restart'));
     return service.heartBeat;
   };
 
@@ -265,13 +267,13 @@ export function apply(ctx, config) {
     handler: async (req, res) => {
       let status = 200, body;
       try {
-        if (req.method === 'GET') body = await latestCore();
+        if (req.method === 'GET') body = await latestCore(globalThis.fetch, hostLocale.current());
         else if (req.method === 'POST') {
-          if (req.headers['x-newmark-restart'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error('重启请求来源无效');
+          if (req.headers['x-newmark-restart'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(hostLocale.pick('重启请求来源无效', 'Invalid restart request origin'));
           let raw = '';
           for await (const chunk of req) {
             raw += chunk;
-            if (raw.length > 2048) throw Error('重启请求过大');
+            if (raw.length > 2048) throw Error(hostLocale.pick('重启请求过大', 'Restart request payload too large'));
           }
           const input = JSON.parse(raw);
           if (input.action === 'prepare') body = await restart().prepare(input.version);
@@ -286,11 +288,11 @@ export function apply(ctx, config) {
             res.once('close', onClose);
             const helper = await restart().restart(input.ticket, true);
             res.removeListener('close', onClose);
-            if (cancelled) { helper.cancel(); throw Error('重启响应未送达，DSH 保持运行'); }
+            if (cancelled) { helper.cancel(); throw Error(hostLocale.pick('重启响应未送达，DSH 保持运行', 'Restart response was not delivered; DSH remains running')); }
             res.once('finish', helper.commit);
             res.once('close', () => { if (!res.writableFinished) helper.cancel(); });
             body = { ok: true, restarting: true };
-          } else throw Error('未知重启操作');
+          } else throw Error(hostLocale.pick('未知重启操作', 'Unknown restart action'));
         } else { status = 405; body = { ok: false, error: 'method_not_allowed' }; }
       } catch (error) { status = 502; body = { ok: false, error: String(error?.message || error) }; }
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -320,7 +322,7 @@ export function apply(ctx, config) {
    * selection this `apply()` was called with; the `config` argument is the fallback for a
    * context with no Loader entry above it (a harness, a hand-mounted row).
    */
-  const liveConfig = () => ctx.fiber?.entry?.options?.config ?? config ?? {};
+  const liveConfig = () => ({ ...(ctx.fiber?.entry?.options?.config ?? config ?? {}), locale: () => hostLocale.current() });
 
   /**
    * Read an optional service, without requiring it.
@@ -356,6 +358,8 @@ export function apply(ctx, config) {
    */
   const service = {
     root: () => root,
+    locale: () => hostLocale.current(),
+    setLocale: (value) => hostLocale.setClientLocale(value),
     [CORE_MODEL_ACCESSOR]: () => {
       const selection = normaliseSelection({
         provider: liveConfig().modelProvider,
@@ -569,7 +573,7 @@ export function apply(ctx, config) {
           });
 
           if (req.method === 'GET') {
-            if (new URL(req.url || '/', 'http://localhost').searchParams.get('view') === 'newMate') { send(200, {ok:true,newMate:readNewMateSettings(root)}); return; }
+            if (new URL(req.url || '/', 'http://localhost').searchParams.get('view') === 'newMate') { send(200, {ok:true,locale:hostLocale.current(),newMate:readNewMateSettings(root)}); return; }
             // The preset is not a composed component, so its state is read from the
             // profile patch rather than from `composed`. Its key is the constant the POST
             // branch below compares against and the client row sends, spelled once.
@@ -582,6 +586,7 @@ export function apply(ctx, config) {
               200,
               (await safe(async () => ({
                 ok: true,
+                locale: hostLocale.current(),
                 newMate: readNewMateSettings(root),
                 compose: config?.compose === true,
                 components: [
@@ -1090,6 +1095,7 @@ export function apply(ctx, config) {
           ok: true,
           role: 'core',
           root,
+          locale: hostLocale.current(),
           platform: process.platform,
           generatedAt: new Date().toISOString(),
         };

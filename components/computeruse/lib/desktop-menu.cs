@@ -39,6 +39,7 @@ internal sealed class DshPetMenu : Form {
     private string documentUri;
     private bool loading, closed, documentReady, pendingOpen;
     private bool darkTheme = true;
+    private string petLocale = "zh";
     internal string Error = "";
     internal string ThemeHash = "";
     internal int LastDismissTick = unchecked(Environment.TickCount - 10000);
@@ -78,6 +79,16 @@ internal sealed class DshPetMenu : Form {
         BackColor = dark ? Color.FromArgb(44, 44, 46) : Color.FromArgb(255, 255, 255);
         if (documentReady && web.CoreWebView2 != null) {
             try { await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetTheme(" + (dark ? "true" : "false") + ")"); } catch { }
+        }
+    }
+
+    internal async void SetLocale(string locale) {
+        string next = string.Equals(locale, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
+        if (string.Equals(petLocale, next, StringComparison.Ordinal)) return;
+        petLocale = next;
+        Text = petLocale == "en" ? "NewMate · Quick Input" : "NewMate · 快捷输入";
+        if (documentReady && web.CoreWebView2 != null) {
+            try { await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetLocale('" + petLocale + "')"); } catch { }
         }
     }
 
@@ -306,6 +317,7 @@ internal sealed class DshPetMenu : Form {
                 snapshot["bodyAttributes"] = new Dictionary<string, object>();
             }
             snapshot["dark"] = darkTheme;
+            snapshot["locale"] = petLocale;
             string json = PetFiles.Json.Serialize(snapshot).Replace("<", "\\u003c").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
             string nonce = Guid.NewGuid().ToString("N");
             string html = File.ReadAllText(config.menuShellPath).Replace("__NEWMATE_NONCE__", nonce).Replace("__NEWMATE_SNAPSHOT__", json);
@@ -374,6 +386,7 @@ internal sealed class NativeCapsuleInput : Form {
     private readonly Action<string> submit;
     private readonly Action changed;
     private bool darkTheme = true;
+    private string petLocale = "zh";
     private bool closed;
     private int animMode;
     private Point animStartLoc, animTargetLoc;
@@ -410,6 +423,13 @@ internal sealed class NativeCapsuleInput : Form {
         animTimer.Interval = 15;
         animTimer.Tick += OnAnimTick;
         ApplyTheme(true);
+    }
+
+    internal void SetLocale(string locale) {
+        string next = string.Equals(locale, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "zh";
+        if (string.Equals(petLocale, next, StringComparison.Ordinal)) return;
+        petLocale = next;
+        Text = petLocale == "en" ? "NewMate · Quick Input" : "NewMate · 快捷输入";
     }
 
     internal void ApplyTheme(bool dark) {
