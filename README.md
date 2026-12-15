@@ -1,8 +1,14 @@
 # Newmark2DSH
 
-## 0.3.117 · DeepSeek Harness 0.3
+## 桌面操作与窗口截图
 
-五个组件已在 0.3.0-alpha.1 的工具注册表验证。切换执行主机后，MemoryLab 仍可检索共享记忆，Agent API 和 NewMate 可查询状态，heartBeat 可查询活动与恢复目标。桌面输入、记忆写入和重启仍限本机。NewMate 优先使用宿主命令工具，缺失时提供本机命令退路，该退路不经过宿主沙箱与审批。
+普通本地对话与 NewMate 共用虚拟桌面。插件内置实体桌面仅向 NewMate 开放。窗口输入传入 `window_handle` 和 `observe_after: true`，即可在同一次调用中获取反馈。若观察失败，只重试观察。
+
+Windows 按目标窗口的 DPI 生成完整截图。返回的 `image_client_rect` 标出缩放后图片中的客户区。NewMate 同一轮可并行读取两个不同窗口，任一路空闲后接手下一项。输入和接管切换保持串行。Linux 需要 X11，macOS Space 与用户共享输入，仍待硬件验收。
+
+## DeepSeek Harness 0.3
+
+五个组件已在 0.3 系列预览版 的工具注册表验证。切换执行主机后，MemoryLab 仍可检索共享记忆，Agent API 和 NewMate 可查询状态，heartBeat 可查询活动与恢复目标。桌面输入、记忆写入和重启仍限本机。NewMate 优先使用宿主命令工具，缺失时提供本机命令退路，该退路不经过宿主沙箱与审批。
 
 ## NewMate
 
@@ -187,7 +193,7 @@ heartBeat 负责持久化重启后任务与消费回执，也为插件更新流�
 ## 快速开始
 
 1. 在 DSH 配置好模型供应商，确认所选模型可用。
-2. 通过 DSH 插件管理器安装 **`newmark2dsh@0.3.14`**。使用明确版本可避免宿主新发布包等待策略选中较旧版本。
+2. 通过 DSH 插件管理器安装 **`newmark2dsh@<version>`**。使用明确版本可避免宿主新发布包等待策略选中较旧版本。
 3. 打开 **Newmark Core** 配置页，选择允许插件使用的供应商／模型，并开启需要的组件。
 4. 从侧栏打开 **MemoryLab** 维护记忆，或打开 **NewMate** 开始聊天；需要桌宠陪伴时，再开启陪伴设置；桌面操作则通过 `computer_use` 发起。
 5. 更换已经加载的后端或原生代码后重启宿主；官方 Windows 容器可使用启用的 heartBeat 完成交接。
@@ -208,7 +214,7 @@ heartBeat 负责持久化重启后任务与消费回执，也为插件更新流�
 
 | 平台 | 当前桌面路径 | 已有验证与使用前提 |
 | --- | --- | --- |
-| **Windows** | 官方实体桌面、插件隐藏桌面、环绕特效与共享桌宠；官方容器自动重启 | 0.3.14 已在官方 Windows DSH 安装并核对包内容，通过完整验收及原生预览、菜单、待办、MCP、重启恢复检查；原生辅助程序使用系统 .NET Framework 编译并按源码缓存 |
+| **Windows** | 官方实体桌面、插件隐藏桌面、环绕特效与共享桌宠；官方容器自动重启 | 已在官方 Windows DSH 安装并核对包内容，通过完整验收及原生预览、菜单、待办、MCP、重启恢复检查；原生辅助程序使用系统 .NET Framework 编译并按源码缓存 |
 | **macOS · Apple Silicon** | 像素／AX 双通道、用户准备的 Mission Control Space、共享桌宠 | macOS 14／15／26 ARM 云端原生与网页矩阵、真实双 Space 夹具及 1x／2x 渲染检查；按所用通道授予 Accessibility／屏幕采集权限 |
 | **Linux / WSLg · X11** | 真实 X11 应用观察与输入、带认证的 Xvfb 隔离会话、Qt 桌宠及呈现映射 | 已有 X11／WSLg 路径验证；依赖 Xvfb、xauth、Openbox、xdotool、wmctrl、Python Xlib／PIL／PyQt5；WSLg 路径针对 Linux GUI 应用，原生 Wayland 控制尚不支持 |
 
@@ -269,7 +275,7 @@ node scripts/check-release-bundle.mjs .
 
 ## 当前版本与更新
 
-**当前版本：0.3.14；本文于 2026-10-14 核对。** 本版本带来 NewMate 待办的记忆驱动对话激活、Mac 包边与桌宠比例调整，以及 Windows 陪伴继承现有 CU 桌面。详细版本变化与验收说明见 [0.3.14 Release](https://github.com/positer/newmark2dsh/releases/tag/v0.3.14)，其他版本可在 [GitHub Releases](https://github.com/positer/newmark2dsh/releases) 中查看。
+历史验收与版本变化见 [GitHub Releases](https://github.com/positer/newmark2dsh/releases)。
 
 README 按当前功能维护；公开版本历史集中保存在 GitHub Releases，历史 CHANGELOG 留在本地归档中。文档更新不代表重新发布 npm 包或改变已经安装的版本。
 

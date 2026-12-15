@@ -1,7 +1,7 @@
 /**
  * Newmark Core — the **ComputerUse component**.
  *
- * Owns the desktop automation backends. The host registry exposes virtual
+ * Owns the desktop automation backends. All conversations share virtual
  * `computer_use`, and the internal NewMate service receives the private desktop
  * definitions. The Client reads `window.__NEWMARK_COMPUTERUSE__` for the lease.
  *
@@ -14,6 +14,8 @@
  * half from the lease this row publishes. Like the MemoryLab row it depends on no
  * sibling row.
  */
+import { mateDesktopTools } from './lib/mate-desktop.js';
+import { publicDesktopTool } from './lib/public-desktop.js';
 import { createComputerUse } from './component.js';
 import { schema } from './lib/schema.js';
 import { embedJson } from './lib/embed.js';
@@ -45,6 +47,7 @@ export const Config = schema
     })
   : undefined;
 
+
 export function apply(ctx, config) {
   /* The same rule every other row resolves its root with (`lib/root.js`), read here for ONE
    * reason: a backend failure is written to `<root>/errors.jsonl`. It is deliberately not a
@@ -59,10 +62,11 @@ export function apply(ctx, config) {
 
   const [virtualTool] = computeruse.tools(true);
   ctx.effect(() => {
-    const unregister = ctx.tools.register(virtualTool);
+    const unregister = ctx.tools.register(publicDesktopTool(virtualTool, ctx));
     const core = ctx.get?.('newmarkComponents');
     let retired = false;
-    const privateTools = Object.fromEntries(computeruse.tools(false).map(tool => [tool.name, {
+    const scoped = mateDesktopTools(computeruse.tools(false), virtualTool);
+    const privateTools = Object.fromEntries(scoped.map(tool => [tool.name, {
       ...tool,
       async execute(args, execution) {
         const releasingLease = tool.name === 'computer_use' && args?.action === 'takeover_stop';

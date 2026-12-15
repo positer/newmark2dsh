@@ -234,7 +234,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     const hostShell = general.find((name) => HOST_SHELL_TOOLS.includes(name)) ?? '';
     const names = newMateRunTools({ automatic, origin, officialCu: hasOfficialCu() && !desktopTools, general, communication, hostShell });
     return { scope, reach, presentation, hostReach, hostShell, general, schemas, desktopTools,
-      names: allowDesktop ? names : names.filter(name => !NEWMATE_CU_TOOLS.includes(name)),
+      names: names.filter(name => !NEWMATE_CU_TOOLS.includes(name)
+        || (allowDesktop && (desktopTools ? desktopTools[name] : schemas.some(entry => entry.name === name)
+          || (!tools?.getAll && !tools?.schemas)))),
       privateTools: { ...privateTools, ...communication?.definitions, ...desktopTools },
       communication };
   }
@@ -242,8 +244,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   function inspectionCatalog() {
     const scope = hostScopeNow() ?? undefined;
     const catalog = buildCatalog({ allowDesktop: true, scope, hostReach: scope !== undefined });
-    return { ...catalog, names: newMateRunTools({ officialCu: hasOfficialCu() && !catalog.desktopTools, communication: catalog.communication, hostShell: catalog.hostShell })
-      .concat('newmate_task') };
+    return { ...catalog, names: [...catalog.names.filter(name => !catalog.general.includes(name)), 'newmate_task'] };
   }
   const nativeMemory = createMemoryContext(root,now,{toolSchemas:(catalog)=>catalog ?? inspectionCatalog(),coreMemory:()=>core.render()});
   nativeMemory();
@@ -819,7 +820,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           : catalog.privateTools;
         const runAllowNames = catalog.names.filter((name) => !OFFICIAL_CU_TOOLS.includes(name));
         if (cuaReady) runAllowNames.push(cuaReady.toolName);
-        const memory = nativeMemory(catalog);
+        const runCatalogView = { ...catalog, names: runAllowNames, privateTools: runPrivateTools };
+        const memory = nativeMemory(runCatalogView);
         const withOfficialGuidance = (prefix) => (cuaReady?.guidance
           ? `${prefix}\n\n## 官方 DSH Computer Use API 参考（仅用户明确要求操作实体桌面时使用）\n${cuaReady.guidance}`
           : prefix);
@@ -868,7 +870,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             signal: loopSignal,
           });
           if (!refreshed?.ok) return { ok: false, error: refreshed?.error || 'refresh_failed' };
-          const freshMemory = nativeMemory(catalog);
+          const freshMemory = nativeMemory(runCatalogView);
           const latestState = store.read();
           const freshChecks = renderStartupChecksForPrompt(latestState.startupChecks, { localStamp });
           const freshRecalled = freshMemory.longTermMemory.available
@@ -896,6 +898,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
               setPetExpression('working', { durationMs: 600000 });
             }
           } else if (type === 'tool_execution_end') {
+            if (live.snapshot()?.currentTool) return;
             if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
               setPetExpression('thinking', { durationMs: 600000 });
             }

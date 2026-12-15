@@ -898,6 +898,7 @@ export function createAgentApi({
         name,
         description: String(definition.description ?? ''),
         parameters: definition.parameters ?? { type: 'object' },
+        privateDesktop: name === 'computer_use',
         concurrencySafe: false,
         prepareArguments(raw) {
           const checked = toolCallArgumentsChecked(raw);
@@ -1157,7 +1158,7 @@ export function createAgentApi({
           contextNearLimitChars: runContext?.contextNearLimitChars,
           contextWindowTokens: runContext?.onContextBudget ? (verified.contextWindow || 128000) : undefined,
           onContextBudget: runContext?.onContextBudget,
-          toolExecution: 'serial',
+          toolExecution: runTools.some(t => t.privateDesktop) ? 'cu' : 'serial',
           maxSteps: steps === 0 ? Infinity : steps,
           // THE RETRY BOUND, wired where the wire shape is known. `toolCallKey` canonicalises a
           // call's arguments through the same parse the tool boundary uses, so `{"a":1}` and

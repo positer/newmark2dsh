@@ -876,7 +876,6 @@ public static class NewmarkCuNative
   const uint SWP_SHOWWINDOW = 0x0040;
   static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
   static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
-  const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
   const int SM_CXSCREEN = 0;
   const int SM_CYSCREEN = 1;
   const int SM_XVIRTUALSCREEN = 76;
@@ -933,7 +932,7 @@ public static class NewmarkCuNative
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="GetClassNameW")] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder className, int maxCount);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="GetWindowTextW")] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int maxCount);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out RECT value, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hWnd);
 
   static readonly Random MotionRandom = new Random();
   static readonly object MotionLock = new object();
@@ -1054,28 +1053,24 @@ public static class NewmarkCuNative
     finally { LeavePhysicalDpiContext(previous); }
   }
 
-  public static int[] BoundsRectValues(IntPtr hWnd)
+  // PrintWindow paints the whole non-client frame in the target's coordinate space.
+  // Physical DWM visible bounds omit the resize border and can use another scale.
+  public static IntPtr EnterWindowDpiContext(IntPtr hWnd)
   {
-    IntPtr previous = EnterPhysicalDpiContext();
-    try
-    {
-      RECT rect;
-      try
-      {
-        if (DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, Marshal.SizeOf(typeof(RECT))) == 0
-          && rect.Right > rect.Left && rect.Bottom > rect.Top)
-        {
-          return new int[] { rect.Left, rect.Top, rect.Right, rect.Bottom };
-        }
-      }
-      catch (DllNotFoundException) { }
-      if (!GetWindowRect(hWnd, out rect)) return new int[0];
-      return new int[] { rect.Left, rect.Top, rect.Right, rect.Bottom };
-    }
-    finally { LeavePhysicalDpiContext(previous); }
+    try { return SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hWnd)); }
+    catch (EntryPointNotFoundException) { return IntPtr.Zero; }
   }
 
-  // Screen coordinates of the client origin, then the client size.
+  public static int[] PrintGeometry(IntPtr hWnd)
+  {
+    RECT window, client;
+    POINT origin = new POINT();
+    if (!GetWindowRect(hWnd, out window) || !GetClientRect(hWnd, out client)
+        || !ClientToScreen(hWnd, ref origin)) return new int[0];
+    return new int[] { window.Right - window.Left, window.Bottom - window.Top,
+      origin.X - window.Left, origin.Y - window.Top, client.Right, client.Bottom };
+  }
+
   public static int[] ClientAreaValues(IntPtr hWnd)
   {
     IntPtr previous = EnterPhysicalDpiContext();
@@ -1250,6 +1245,8 @@ public static class NewmarkCuNative
       missing.Technique = "invalid_window";
       return Explain(missing);
     }
+    // Never promote child surfaces (e.g. Chromium renderers) or minimize their parent.
+    if (GetAncestor(hWnd, GA_ROOT) != hWnd) return ForegroundFacts(hWnd);
     uint own = GetCurrentThreadId();
 
     ShowWindow(hWnd, SW_RESTORE);
@@ -2180,11 +2177,22 @@ function windowBitmapLines(handle, processId) {
     `if ($ownership -eq 2) { ${psError('target_window_ownership_changed', 'The process id no longer owns the target window.')} }`,
     `if ($ownership -ne 0) { ${psError('target_window_invalid', 'The target window is no longer valid.')} }`,
     `if ([NewmarkCuNative]::IsIconic($hwnd)) { ${psError('window_minimized', 'A minimized window has no capturable presentation.')} }`,
-    '$bounds = [NewmarkCuNative]::BoundsRectValues($hwnd)',
-    `if ($bounds.Count -lt 4) { ${psError('window_rect_unavailable', 'The target window did not report a window rectangle.')} }`,
-    '$sourceX = $bounds[0]; $sourceY = $bounds[1]',
-    '$sourceWidth = $bounds[2] - $bounds[0]; $sourceHeight = $bounds[3] - $bounds[1]',
-    `if ($sourceWidth -le 0 -or $sourceHeight -le 0) { ${psError('capture_zero_size', 'The target window reported a zero-size presentation.')} }`,
+    '$previousDpi = [NewmarkCuNative]::EnterWindowDpiContext($hwnd)',
+    'try {',
+    '  $geometry = [NewmarkCuNative]::PrintGeometry($hwnd)',
+    `  if ($geometry.Count -ne 6) { ${psError('window_rect_unavailable', 'The window geometry is unavailable.')} }`,
+    '  $sourceWidth = $geometry[0]; $sourceHeight = $geometry[1]',
+    `  if ($sourceWidth -le 0 -or $sourceHeight -le 0) { ${psError('capture_zero_size', 'Empty window bitmap.')} }`,
+    '  $source = New-Object System.Drawing.Bitmap $sourceWidth, $sourceHeight',
+    '  try {',
+    '    $graphics = [System.Drawing.Graphics]::FromImage($source)',
+    '    try {',
+    '      $dc = $graphics.GetHdc()',
+    '      try { $captured = [NewmarkCuNative]::PrintWindow($hwnd, $dc, 2) } finally { $graphics.ReleaseHdc($dc) }',
+    '    } finally { $graphics.Dispose() }',
+    `    if (-not $captured) { ${psError('capture_failed', 'PrintWindow could not render this application window.')} }`,
+    '  } catch { $source.Dispose(); throw }',
+    '} finally { [NewmarkCuNative]::LeavePhysicalDpiContext($previousDpi) }',
   ];
 }
 
@@ -2245,18 +2253,11 @@ function fullCaptureScript(handle, processId, outPath, bounds) {
   return [
     '$ErrorActionPreference = "Stop"',
     ...windowBitmapLines(handle, processId),
-    '$source = New-Object System.Drawing.Bitmap $sourceWidth, $sourceHeight',
-    '$sourceGraphics = [System.Drawing.Graphics]::FromImage($source)',
-    '$previousDpi = [NewmarkCuNative]::EnterPhysicalDpiContext()',
     'try {',
-    '  $captureHdc = $sourceGraphics.GetHdc()',
-    '  try { $captured = [NewmarkCuNative]::PrintWindow($hwnd, $captureHdc, 2) } finally { $sourceGraphics.ReleaseHdc($captureHdc) }',
-    '} finally { [NewmarkCuNative]::LeavePhysicalDpiContext($previousDpi) }',
-    `if (-not $captured) { ${psError('capture_failed', 'PrintWindow could not render this application window.')} }`,
     ...digestSampleLines('$source'),
     ...captureSaveLines(outPath, bounds.maxWidth, bounds.maxHeight),
-    '$sourceGraphics.Dispose(); $source.Dispose()',
-    `Write-Output (@{ ${captureReportFields(outPath, WINDOW_CAPTURE_METHOD, '')} } | ConvertTo-Json -Compress)`,
+    '} finally { $source.Dispose() }',
+    `Write-Output (@{ ${captureReportFields(outPath, WINDOW_CAPTURE_METHOD, 'client_geometry=$geometry;')} } | ConvertTo-Json -Compress)`,
   ].join('\r\n');
 }
 
@@ -2296,16 +2297,9 @@ function sparseDigestScript(handle, processId) {
   return [
     '$ErrorActionPreference = "Stop"',
     ...windowBitmapLines(handle, processId),
-    '$source = New-Object System.Drawing.Bitmap $sourceWidth, $sourceHeight',
-    '$sourceGraphics = [System.Drawing.Graphics]::FromImage($source)',
-    '$previousDpi = [NewmarkCuNative]::EnterPhysicalDpiContext()',
     'try {',
-    '  $captureHdc = $sourceGraphics.GetHdc()',
-    '  try { $captured = [NewmarkCuNative]::PrintWindow($hwnd, $captureHdc, 2) } finally { $sourceGraphics.ReleaseHdc($captureHdc) }',
-    '} finally { [NewmarkCuNative]::LeavePhysicalDpiContext($previousDpi) }',
-    `if (-not $captured) { ${psError('capture_failed', 'PrintWindow could not render this application window.')} }`,
     ...digestSampleLines('$source'),
-    '$sourceGraphics.Dispose(); $source.Dispose()',
+    '} finally { $source.Dispose() }',
     `Write-Output (@{ ok=$true; digest_width=${SPARSE_DIGEST_WIDTH}; digest_height=${SPARSE_DIGEST_HEIGHT}; width=$sourceWidth; height=$sourceHeight; distinct_luma=$distinct; luma=$lumaText } | ConvertTo-Json -Compress)`,
   ].join('\r\n');
 }
@@ -2451,12 +2445,18 @@ function captureResultFrom(result, { lane, action, fallbackPath, fallbackMethod,
     return failure(action, 'capture_monochrome', 'The capture was a single flat colour, so it is not a real desktop presentation.', { lane, action, target_scope: targetScope });
   }
   const method = String(parsed.capture_method || fallbackMethod);
+  const geometry = parsed.client_geometry;
+  const client = Array.isArray(geometry) && geometry.length === 6 ? {
+    x: geometry[2] * parsed.image_width / width, y: geometry[3] * parsed.image_height / height,
+    width: geometry[4] * parsed.image_width / width, height: geometry[5] * parsed.image_height / height,
+  } : null;
   const answer = {
     ok: true,
     action,
     lane,
     target_scope: targetScope,
     capture_method: method,
+    ...(client ? { image_client_rect: client } : {}),
     image_path: String(parsed.image_path || fallbackPath),
     width,
     height,
@@ -2621,6 +2621,7 @@ export async function sparseObservation(options = {}) {
 
 const targetsByOwner = new Map();
 const observationsByOwner = new Map();
+let observationSerial = 0;
 
 function ownerKey(ownerId) {
   return String(ownerId || 'direct');
@@ -2744,10 +2745,11 @@ function advisoryLane(kind, options = {}) {
 }
 
 /** Bounded UI Automation control list of one window, with stable target ids. */
-function uiaScript(handleHexValue, maxChars) {
+function uiaScript(handleHexValue, maxChars, processId) {
   return [
     '$ErrorActionPreference = "Stop"',
     `$nativeHandle = [System.IntPtr]::new([Convert]::ToInt64(${psQuote(handleHexValue)}, 16))`,
+    `if ([NewmarkCuNative]::WindowOwnershipState($nativeHandle, ${Number(processId)||0}) -ne 0) { ${psError('target_window_invalid', 'Window changed before UI Automation.')} }`,
     '$root = [System.Windows.Automation.AutomationElement]::FromHandle($nativeHandle)',
     `if ($null -eq $root) { ${psError('uia_root_unavailable', 'The UI Automation root of the target window is unavailable.')} }`,
     '$cache = New-Object System.Windows.Automation.CacheRequest',
@@ -2807,7 +2809,7 @@ async function observeControls(handle, processId, options = {}) {
   }
   const startedAt = Date.now();
   const maxChars = clampNumber(options.maxChars, 1000, 200000, 60000);
-  const result = await runInLane(lane, uiaScript(handleValue, maxChars), clampNumber(options.timeoutMs, 1000, 120000, 30000));
+  const result = await runInLane(lane, uiaScript(handleValue, maxChars, processId), clampNumber(options.timeoutMs, 1000, 120000, 30000));
   if (!result.ok) {
     const parsed = parsePsError(result.output);
     return { ok: false, controls: [], lane, error_code: parsed.code, error: parsed.message, elapsedMs: Date.now() - startedAt };
@@ -3867,25 +3869,31 @@ function hiddenDesktopName() {
   return `NmCuHidden${String(process.pid).slice(-6)}${hiddenDesktopCounter}`;
 }
 
-/**
- * One request to the agent, over the lane, as one JSON line.
- *
- * `relayThroughLane` builds the pipe client and runs it IN the `windows` lane, so the traffic
- * leaves this process through the same transport every other action uses and the instrumented
- * seams of this module apply to it. The answer is the agent's own JSON line.
- */
-async function hiddenAgentAnswer(route, op, fields = {}, options = {}) {
+// The resident server accepts one connection at a time. Serialize per route, not
+// globally. Reads and inputs use the Node pipe endpoint. Lifecycle calls keep the lane.
+function hiddenAgentAnswer(route, op, fields = {}, options = {}) {
+  const previous = route.pending || Promise.resolve();
+  const task = previous.then(() => sendHiddenRequest(route, op, fields, options));
+  route.pending = task.then(() => {}, () => {});
+  return task;
+}
+
+async function sendHiddenRequest(route, op, fields, options) {
   if (route.closed) return { ok: false, error_code: 'hidden_agent_closed', error: `The hidden-desktop agent on ${route.desktopName} has been closed.` };
   const mod = await hiddenAgentModule();
   const request = { id: `${op}-${crypto.randomBytes(4).toString('hex')}`, op, ...fields };
   const startedAt = Date.now();
   let relay;
   try {
-    relay = await mod.relayThroughLane(route.pipe, request, {
-      token: route.token,
-      lane: 'windows',
-      timeoutMs: clampNumber(options.timeoutMs, 1000, 300000, 60000),
-    });
+    const timeoutMs = clampNumber(options.timeoutMs, 1000, 300000, 60000);
+    if (['capture','enumerate','click','type','scroll','key'].includes(op)) {
+      relay = await mod.hiddenAgentRequest(route.pipe, { ...request, token: route.token }, { timeoutMs });
+      if (relay.ok && relay.value?.id !== request.id) {
+        return { ok: false, error_code: 'hidden_reply_mismatch', error: 'Unexpected observation reply ID.' };
+      }
+    } else {
+      relay = await mod.relayThroughLane(route.pipe, request, { token: route.token, lane: 'windows', timeoutMs });
+    }
   } catch (error) {
     return { ok: false, error_code: 'hidden_agent_relay_threw', error: error instanceof Error ? error.message : String(error), elapsedMs: Date.now() - startedAt };
   }
@@ -4160,7 +4168,7 @@ async function hiddenAppObserveAction(action, options, mode, header, route) {
   }
   const outPath = hiddenCapturePath(options.ownerId);
   const capturedAt = Date.now();
-  const shot = await hiddenAgentAnswer(route, 'capture', { handle: application.handle, path: outPath }, { timeoutMs: options.timeoutMs });
+  const shot = await hiddenAgentAnswer(route, 'capture', { handle: application.handle, path: outPath, include_children: true }, { timeoutMs: options.timeoutMs });
   if (shot.ok !== true) {
     return {
       ...hiddenHeader(route, header, { queued: false, action_completed: false }),
@@ -4173,7 +4181,7 @@ async function hiddenAppObserveAction(action, options, mode, header, route) {
       telemetry: { lane: 'hidden-agent', capture_ms: Date.now() - capturedAt },
     };
   }
-  const file = hiddenFileFacts(String(shot.value.path || outPath));
+  const file = { path: outPath, bytes: shot.value.bytes, sha256: shot.value.sha256 };
   /*
    * The agent writes BMP because it has no encoder; a vision model reads PNG. The conversion runs
    * only when the caller asked for it, and the receipt reports BOTH sides (requested vs served),
@@ -4199,8 +4207,7 @@ async function hiddenAppObserveAction(action, options, mode, header, route) {
       imageFormat = { requested, served: 'bmp', converted: false, error_code: converted.code, error: converted.error, conversion_ms: Date.now() - startedAt };
     }
   }
-  const children = await hiddenAgentAnswer(route, 'children', { handle: application.handle }, { timeoutMs: options.timeoutMs });
-  const controls = children.ok === true ? hiddenControls(children.value) : [];
+  const controls = hiddenControls(shot.value);
   const capture = {
     image_path: imagePath,
     image_mime: imageMime,
@@ -4221,11 +4228,7 @@ async function hiddenAppObserveAction(action, options, mode, header, route) {
     agent_reported_sha256: String(shot.value.sha256 || ''),
     agent_reported_bytes: Number(shot.value.bytes) || 0,
   };
-  observationsByOwner.set(ownerKey(options.ownerId), {
-    windowHandle: application.handle,
-    sceneGeneration: sceneGeneration([application], controls),
-    capturedAt: Date.now(),
-  });
+  // Hidden input resolves its own HWND. Never replace the real sequence's scene.
   return {
     ...hiddenHeader(route, header, { queued: false, action_completed: false }),
     ok: true,
@@ -4384,20 +4387,22 @@ async function hiddenAppPhysicalAction(action, options, mode, header, route) {
         desktop_name: route.desktopName,
       };
     }
-    const clicked = await hiddenAgentAnswer(route, 'click', { handle: application.handle, x: point.x, y: point.y }, { timeoutMs: options.timeoutMs });
+    const button = options.button === 'right' ? 'right' : 'left';
+    const clicked = await hiddenAgentAnswer(route, 'click', { handle: application.handle, x: point.x, y: point.y, button }, { timeoutMs: options.timeoutMs });
     if (clicked.ok !== true) {
       return { ...hiddenHeader(route, header, { queued: false, action_completed: false }), ok: false, action, error_code: clicked.error_code, error: clicked.error, app: application, desktop_name: route.desktopName };
     }
     return {
       ...hiddenHeader(route, header, hiddenPosted(clicked.value.posted)),
-      ok: true,
+      ...(clicked.value.button === button && clicked.value.posted?.moved && clicked.value.posted?.down && clicked.value.posted?.up
+        ? { ok: true } : { ok: false, error_code: 'hidden_click_unconfirmed', error: 'Check the window before retrying the click.' }),
       action,
       app: application,
       x: point.x,
       y: point.y,
       point_source: point.point_source,
       coordinate_space: 'client-relative on the hidden desktop',
-      button: options.button === 'right' ? 'right' : 'left',
+      button: clicked.value.button,
       is_window: clicked.value.is_window === true,
       desktop_name: route.desktopName,
     };
@@ -4550,15 +4555,6 @@ function hiddenCapturePath(ownerId) {
 }
 
 /** The file facts of one capture, read back by this process. */
-function hiddenFileFacts(file) {
-  try {
-    const bytes = fs.readFileSync(file);
-    return { path: file, exists: true, bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
-  } catch {
-    return { path: file, exists: false, bytes: 0, sha256: '' };
-  }
-}
-
 /**
  * Which of these exact pids are still running, asked of a fresh PowerShell through the lane.
  *
@@ -4938,7 +4934,7 @@ function hiddenRouteReport(route) {
       : 'no-job',
     opened_at: route.openedAt,
     requests_served: route.requests,
-    transport: 'json-lines over the agent named pipe, one connection per request, through the windows lane',
+    transport: 'json-lines over the agent named pipe, direct reads and input, Windows lane for lifecycle',
     token_reported: false,
   };
 }
@@ -5512,9 +5508,10 @@ async function takeoverStop(options) {
    * desktop open. */
   const route = lease.mouseMode === 'virtual' ? hiddenRouteFor(ownerId) : null;
   const hidden = route ? await closeHiddenDesktop(route, options) : null;
-  clearVirtualCursor(ownerId);
+  if (lease.mouseMode === 'virtual') clearVirtualCursor(ownerId);
   const lock = lease.lock;
-  releaseLease('takeover_stop',lease.mouseMode);
+  const releasedMode = lease.mouseMode;
+  releaseLease('takeover_stop', releasedMode);
   await lock?.closed;
   return {
     ok: true,
@@ -5522,6 +5519,7 @@ async function takeoverStop(options) {
     takeover: false,
     mouse_mode: 'real',
     released_owner: previousOwner,
+    released_mode: releasedMode,
     lease: { held: false, owner_id: null, mouse_mode: 'real', expiry: LEASE_EXPIRY, ttl_ms: null, expires_at: null, expires_in_ms: null, released_by: LEASE_RELEASE_ACTION },
     overlay: overlayState({mouseMode:lease.mouseMode}),
     /* What the teardown MEASURED, or null when this lease never armed a hidden desktop. A
@@ -5552,6 +5550,7 @@ function effectiveMouseMode(options) {
 
 export async function runComputerUse(options = {}) {
   const action = String((options && options.action) || 'observe').toLowerCase();
+  if (action === 'observe' || action === 'app_observe') options = { ...options, observationSerial: ++observationSerial };
   const transferring=['process_push','process_pull'].includes(action);
   if(transferring)options={...options,mouseMode:'virtual'};
   let transient = null;
@@ -5811,7 +5810,10 @@ async function fullObservation(action, options, mode, header, application) {
   if (application.minimized === true) {
     return failure(action, 'window_minimized', 'A minimized window has no capturable presentation.', { ...header, app: application });
   }
-  const capture = await captureWindow({
+  // Pair both lanes by invocation, not by completion order. Never reuse stale pixels.
+  const frame = crypto.randomUUID();
+  const serial = options.observationSerial ?? ++observationSerial;
+  const captureTask = captureWindow({
     handle: application.handle,
     processId: application.process_id,
     ownerId: options.ownerId,
@@ -5820,20 +5822,28 @@ async function fullObservation(action, options, mode, header, application) {
     maxHeight: options.captureMaxHeight ?? options.max_height,
     timeoutMs: options.captureTimeoutMs,
   });
+  const visualOnly = options.observationChannel === 'visual' || options.include_ui_tree === false;
+  const [capture, controls] = await Promise.all([captureTask, visualOnly
+    ? { ok: true, controls: [], visited: 0, elapsedMs: 0, lane: null }
+    : observeControls(application.handle, application.process_id, { ...options, action })]);
   if (capture.ok !== true) {
     return { ...header, ...capture, action, app: application };
   }
-  const controls = await observeControls(application.handle, application.process_id, { ...options, action });
   const bounded = controls.controls.slice(0, MAX_UIA_ELEMENTS);
-  observationsByOwner.set(ownerKey(options.ownerId), {
-    windowHandle: application.handle,
-    sceneGeneration: sceneGeneration([application], bounded),
-    capturedAt: Date.now(),
-  });
+  const owner = ownerKey(options.ownerId);
+  if ((observationsByOwner.get(owner)?.serial ?? 0) < serial) {
+    observationsByOwner.set(owner, {
+      serial, windowHandle: application.handle,
+      sceneGeneration: sceneGeneration([application], bounded),
+      capturedAt: Date.now(),
+    });
+  }
   return {
     ...header,
     ok: true,
     action,
+    frame_id: frame,
+    observation_channel: visualOnly ? 'visual' : 'both',
     observation: 'full',
     observation_scope: 'window',
     must_reacquire_full_observation: false,
@@ -5845,6 +5855,7 @@ async function fullObservation(action, options, mode, header, application) {
     height: capture.height,
     image_width: capture.image_width,
     image_height: capture.image_height,
+    ...(capture.image_client_rect ? { image_client_rect: capture.image_client_rect } : {}),
     image_bytes: capture.image_bytes,
     capture: {
       image_path: capture.image_path,
@@ -6467,7 +6478,7 @@ function modeReport(action, options) {
       refused_by_name: ['sweep (sweep_unsupported_on_hidden_desktop: the system keeps no pointer on a hidden desktop, so relative motion has nowhere to land; measured 0 raw packets from a 300 px injection)'],
       starts_a_process_when_asked: true,
       started_at_module_load: false,
-      transport: 'json lines over the resident agent\'s own named pipe, one connection per request, relayed through the windows lane',
+      transport: 'json lines over the resident agent\'s own named pipe, direct reads and input, Windows lane for lifecycle',
       reach: 'the agent lives on the hidden desktop and acts only on that desktop by posting window messages: no cross-desktop call is made by this module and this desktop is never acted on. Relative pointer motion is never routed there by the system, so sweep is refused by name',
       ownership: 'the agent creates a job with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and assigns itself, so every process it launches is a member by inheritance',
       teardown: 'takeover_stop exits the agent, measures that the agent and every hosted pid are gone, and asks whether the desktop is still openable',

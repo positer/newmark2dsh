@@ -25,6 +25,11 @@ export async function admitImages(images, view, selection, signal) {
     if (!data.length || bytes > MAX_BYTES) throw fail('invalid_images', 'Image batch exceeds 8 MiB or is empty');
     return { data, mediaType: image.mediaType };
   });
+  return storeImages(inputs, view, signal);
+}
+
+// Already admitted local captures need no base64 round trip or second model lookup.
+async function storeImages(inputs, view, signal) {
   signal?.throwIfAborted();
   const refs = await view.attachments.saveImages(inputs);
   signal?.throwIfAborted();
@@ -77,8 +82,25 @@ export async function visualToolContent(name, result, view, selection, signal, o
     }
     throw error;
   }
-  const captureRoot = await fs.realpath(path.join(os.tmpdir(), 'newmark2dsh-computer-use'));
+  return [text, ...await captureImages(result, view, signal)];
+}
+
+export async function publicCaptureImages(result, view, selection, signal) {
+  await requireVision(view, selection);
+  return captureImages(result, view, signal);
+}
+
+async function captureImages(result, view, signal) {
   const target = await fs.realpath(result.image_path);
+  const linuxRoot = process.platform === 'linux' ? '/tmp/newmark2dsh-cu-' + process.getuid() : null;
+  let captureRoot;
+  if (linuxRoot && path.dirname(target) === linuxRoot && /^capture-[0-9a-f]{32}\.png$/.test(path.basename(target))) {
+    const dir = await fs.lstat(linuxRoot);
+    if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077)) throw fail('invalid_capture', 'Unsafe X11 capture directory');
+    captureRoot = linuxRoot;
+  } else {
+    captureRoot = await fs.realpath(path.join(os.tmpdir(), 'newmark2dsh-computer-use'));
+  }
   const relative = path.relative(captureRoot, target);
   if (relative.startsWith('..') || path.isAbsolute(relative)) throw fail('invalid_capture', 'Capture escapes the ComputerUse image directory');
   const stat = await fs.stat(target);
@@ -87,6 +109,8 @@ export async function visualToolContent(name, result, view, selection, signal, o
   let data = await fs.readFile(target);
   let mediaType = result.image_mime || 'image/png';
   if (data.toString('ascii', 0, 2) === 'BM') { data = bmpToPng(data); mediaType = 'image/png'; }
-  const images = await admitImages([{ data: data.toString('base64'), mediaType }], view, selection, signal);
-  return [text, ...images];
+  if (!data.length || data.length > MAX_BYTES || !['image/png','image/jpeg','image/webp','image/gif'].includes(mediaType)) {
+    throw fail('invalid_images', 'Unsupported capture format or size');
+  }
+  return storeImages([{ data, mediaType }], view, signal);
 }

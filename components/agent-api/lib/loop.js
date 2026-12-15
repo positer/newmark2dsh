@@ -234,6 +234,54 @@ export async function streamAssistantResponse(context, config, signal) {
   return final || current;
 }
 
+// Only adjacent, independent NewMate CU reads can share two slots. The next
+// available slot takes the next read. Writes, activation and lease changes drain both.
+function cuReadKey(call, tools) {
+  if (call.name !== 'computer_use') return null;
+  try {
+    const tool = tools.find(t => t.name === call.name);
+    if (!tool?.privateDesktop) return null;
+    const args = tool.prepareArguments ? tool.prepareArguments(call.arguments) : call.arguments;
+    if (!args || args.activate_for_observation || args.observe_after || args.launch || args.steps) return null;
+    if (!['real', 'virtual'].includes(args.mouse_mode)) return null;
+    if (['app_list','mode_report'].includes(args.action)) return args.mouse_mode + ':' + args.action;
+    if (args.action !== 'app_observe' || !args.window_handle) return null;
+    return args.mouse_mode + ':' + String(args.window_handle).toLowerCase();
+  } catch { return null; } // regular argument validation reports the error
+}
+
+async function runCuCalls(calls, tools, executeOne, signal) {
+  const results = new Array(calls.length);
+  let index = 0;
+  while (index < calls.length) {
+    throwIfAborted(signal);
+    const keys = new Set();
+    let end = index;
+    while (end < calls.length) {
+      const key = cuReadKey(calls[end], tools);
+      if (!key || keys.has(key)) break;
+      keys.add(key);
+      end++;
+    }
+    if (end === index) {
+      results[index] = await executeOne(calls[index]);
+      index++;
+      continue;
+    }
+    const read = async () => {
+      while (index < end) {
+        throwIfAborted(signal);
+        const slot = index++;
+        results[slot] = await executeOne(calls[slot]);
+      }
+    };
+    const settled = await Promise.allSettled([read(), read()]);
+    const failure = settled.find(r => r.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+  return results;
+}
+
 /**
  * THE TOOL SEAM. The reference's `executeToolCalls`, including its concurrency grading: a
  * tool is only overlapped with its siblings when it declares `concurrencySafe === true`, and
@@ -293,7 +341,11 @@ export async function executeToolCalls(toolCalls, context, config, signal, turn 
       // the JSON text the wire carries becomes a legible failure (`toolCallArgumentsChecked`);
       // called outside, that throw would escape `executeToolCalls` and end the RUN — the opposite
       // of what a malformed argument set should do, because it is the model that has to be told.
-      if(config.hasSteer?.())return toolResult(call,'用户已更新当前引导；该旧调用未执行。',true,{code:'superseded_by_steer'});
+      if (config.hasSteer?.()) {
+        await emit(config, {type:'tool_execution_end',turn,toolCallId:call.id,toolName:call.name,
+          isError:true,error:{code:'superseded_by_steer',message:'用户已更新当前引导'}});
+        return toolResult(call,'用户已更新当前引导；该旧调用未执行。',true,{code:'superseded_by_steer'});
+      }
       const args = tool.prepareArguments ? tool.prepareArguments(call.arguments) : call.arguments;
       const result = await tool.execute(call.id, args, signal, { workspace: config.workspace });
       throwIfAborted(signal);
@@ -323,6 +375,7 @@ export async function executeToolCalls(toolCalls, context, config, signal, turn 
     }
   };
 
+  if (config.toolExecution === 'cu') return runCuCalls(toolCalls, tools, executeOne, signal);
   if (config.toolExecution === 'parallel') {
     const results = [];
     let index = 0;

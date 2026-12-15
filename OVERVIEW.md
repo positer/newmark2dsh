@@ -91,3 +91,7 @@ Published to npm as 0.3.20 from tag v0.3.20; the package content is the release 
 ## NewMate 静默结算
 
 NewMate 的 `components/newmate/lib/reply-format.js` 解析模型的 `reply:false`，`components/newmate/component.js` 写入完成回执并推进重复待办，`components/newmate/lib/wechat-channel.js` 据此结清微信入站请求。
+
+## 2026-12-15 · CU 并行读取与窗口坐标
+
+组件 agent-api/lib/loop.js 调度两路独立读取。computeruse/lib/desktop-actions.js 共用输入与回图逻辑，public-desktop.js 提供公共虚拟工具，mate-desktop.js 提供 NewMate 私有桌面能力。newmate/lib/agent-loop.js 按调用 ID 跟踪在途操作。

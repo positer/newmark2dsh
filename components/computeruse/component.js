@@ -18,6 +18,7 @@
  */
 
 import { causeChain, createErrorLog, describeError } from '../../lib/errors.js';
+import { afterParameter, executeWithObservation, virtualActions } from './lib/desktop-actions.js';
 import { computerUseOwner } from '../../lib/cu-caller.js';
 import { CU_SHORTCUTS, shortcutTable } from './lib/shortcuts.js';
 
@@ -86,8 +87,7 @@ function toolText(value) {
  * silently "fix" any future parameter whether or not a backend read exists for it. A name
  * belongs here only when a read of that camelCase name exists in a backend.
  *
- * `include_ui_tree` is absent on purpose: no backend reads it under any spelling, so giving
- * it a camelCase name would only hide that it does nothing.
+ * Windows also reads the original include_ui_tree spelling for visual-only capture.
  */
 const SNAKE_TO_CAMEL = Object.freeze({
   owner_id: 'ownerId',
@@ -156,8 +156,8 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
    * no effect instead of believing it shortened or lengthened the lease.
    */
   const ignoredLeaseTtlMs = Number.isFinite(leaseTtlMs) && leaseTtlMs > 0 ? Math.floor(leaseTtlMs) : null;
-  /** The last lease this component observed; refreshed on every lease action. */
-  let lease = { ownerId: '', mouseMode: 'real', acquiredAt: 0 };
+  // Real and virtual can be held concurrently. Keep the legacy single-slot view for clients.
+  const slots = new Map();
 
   /**
    * Read the mirror without mutating it.
@@ -167,9 +167,11 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
    * `expiry` says so in words.
    */
   function leaseView() {
-    const held = Boolean(lease.ownerId);
+    const lease = slots.get('real') || slots.get('virtual');
+    const held = Boolean(lease?.ownerId);
     return {
       held,
+      slots: Object.fromEntries([...slots].map(([mode, slot]) => [mode, { ...slot }])),
       ownerId: held ? lease.ownerId : '',
       mouseMode: held ? lease.mouseMode : 'real',
       acquiredAt: held ? lease.acquiredAt : 0,
@@ -296,19 +298,12 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
     const parsed = typeof result === 'string' ? (()=>{try{return JSON.parse(result);}catch{return null;}})() : result;
     if (parsed?.ok !== true) return;
     if (action === 'takeover_start' && parsed.lease) {
-      lease = { ownerId: String(parsed.lease.owner_id || ''), mouseMode: parsed.lease.mouse_mode, acquiredAt: parsed.lease.acquired_at };
-    } else if (action === 'takeover_stop' && lease.ownerId === parsed.released_owner) {
-      lease = { ownerId: '', mouseMode: 'real', acquiredAt: 0 };
-    } else if (typeof result === 'string') {
-      // A refusal that names another owner is authoritative: mirror it. It does not expire.
-      try {
-        const parsed = JSON.parse(result);
-        if (parsed && parsed.lock_owner && parsed.ok === false) {
-          lease = { ...lease, ownerId: String(parsed.lock_owner) };
-        }
-      } catch {
-        /* a non-JSON result carries no lease information */
-      }
+      const mode = parsed.lease.mouse_mode;
+      slots.set(mode, { ownerId: String(parsed.lease.owner_id || ''), mouseMode: mode, acquiredAt: parsed.lease.acquired_at });
+    } else if (action === 'takeover_stop') {
+      const mode = parsed.released_mode || args.mouseMode
+        || [...slots.values()].find(slot => slot.ownerId === parsed.released_owner)?.mouseMode;
+      if (slots.get(mode)?.ownerId === parsed.released_owner) slots.delete(mode);
     }
   }
 
@@ -452,7 +447,8 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
               imageDir: captionDir,
               ownerId: caller || String(translated.ownerId || 'dsh'),
               mouseMode: translated.mouseMode,
-              virtualDesktopOnly,
+              // A private virtual call must stay on its platform’s bound desktop.
+              virtualDesktopOnly: virtualDesktopOnly || (caller === 'newmate' && translated.mouseMode === 'virtual'),
             });
             observeLeaseArgs(translated, result);
             return result;
@@ -509,8 +505,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
 
       const [desktopTool] = definitions;
       const virtualDesktop = process.platform === 'darwin' ? 'space' : 'hidden';
-      const actions = ['takeover_start', 'takeover_stop', 'mode_report',
-        'app_list', 'app_observe', 'app_activate', 'app_click', 'app_type', 'app_scroll', 'app_key'];
+      const actions = virtualActions;
       const virtualParameters = ['window_handle', 'app_target', 'x', 'y', 'button', 'text', 'key',
         'scroll_x', 'scroll_y', 'format', 'capture_max_width', 'capture_max_height'];
       virtualParameters.push(...(virtualDesktop === 'hidden' ? ['launch']
@@ -519,7 +514,10 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
         ...desktopTool,
         description: 'Newmark virtual-desktop Computer Use. Use official DSH Computer Use for the physical desktop. '
           + `Start with takeover_start, mouse_mode:"virtual" and desktop:"${virtualDesktop}". `
-          + 'On macOS, supply the fresh window_handle from the intended Mission Control Space. '
+          + (virtualDesktop === 'space' ? 'Bind a fresh window_handle from the intended Mission Control Space. Input is shared. '
+            : 'Optional launch starts a program on your private desktop. ')
+          + (process.platform === 'linux' ? 'Use X11 client pixels. ' : '')
+          + 'Prefer observe_after:true with window_handle for input and visual feedback in one call. Check the result before continuing. '
           + 'Use app_list, app_observe, app_activate, app_click, app_type, app_scroll or app_key on the same session. '
           + 'Use app_observe with format:"png" for screenshots. Always release your virtual lease with takeover_stop.',
         parameters: {
@@ -527,6 +525,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
           properties: {
             ...Object.fromEntries(virtualParameters.map((name) => [name, desktopTool.parameters.properties[name]])),
             action: { type: 'string', enum: actions },
+            observe_after: afterParameter,
             button: { type: 'string', enum: ['left', 'right'] },
             desktop: { type: 'string', enum: [virtualDesktop], description: 'Required on takeover_start.' },
             mouse_mode: { type: 'string', enum: ['virtual'] },
@@ -535,14 +534,25 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
         },
         execute(args, execution) {
           const action = args?.action;
-          if (!actions.includes(action) || (args.mouse_mode && args.mouse_mode !== 'virtual')
+          if (!actions.includes(action) || args.dry_run || args.dryRun
+            || (args.button != null && !['left','right'].includes(args.button))
+            || (args.launch != null && (virtualDesktop !== 'hidden' || action !== 'takeover_start'))
+            || (args.mouse_mode && args.mouse_mode !== 'virtual')
             || (args.desktop && args.desktop !== virtualDesktop)
             || (action === 'takeover_start' && (args.desktop !== virtualDesktop || args.mouse_mode !== 'virtual'))) {
             return { ok: false, action, code: 'virtual_desktop_required', action_applied: false,
               error: `Start a ${virtualDesktop} virtual desktop explicitly. Use official DSH CU for the physical desktop.` };
           }
+          // Do not return the native host-wide inventory, other sessions or transfers.
+          if (action === 'mode_report') {
+            const owner = computerUseOwner(execution);
+            return { ok: true, action, platform: process.platform, mouse_mode: 'virtual', desktop: virtualDesktop,
+              actions: [...actions], observe_after: true, held: Boolean(owner && slots.get('virtual')?.ownerId === owner),
+              shared_input: virtualDesktop === 'space' };
+          }
           const params = Object.fromEntries(virtualParameters.filter((key) => Object.hasOwn(args, key)).map((key) => [key, args[key]]));
-          return desktopTool.execute({ ...params, action, desktop: args.desktop, mouse_mode: 'virtual' }, execution);
+          return executeWithObservation(desktopTool, { ...params, action, desktop: args.desktop,
+            mouse_mode: 'virtual', observe_after: args.observe_after }, execution);
         },
       }];
     },

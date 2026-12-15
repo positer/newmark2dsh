@@ -211,13 +211,16 @@ export function createLoopStatus(now = Date.now) {
       } else if (type === 'tool_execution_start') {
         active.phase = 'tool';
         active.currentTool = typeof view?.tool === 'string' ? view.tool : null;
+        active.inFlight ??= new Map();
+        active.inFlight.set(view.call_id ?? view.tool, active.currentTool);
         if (view?.tool === 'computer_use' || view?.tool === 'screen_capture' || view?.tool === 'cua' || view?.tool === 'cua_run_code') {
           active.used.add(view.tool);
         }
       } else if (type === 'tool_execution_end') {
         active.toolCalls += 1;
-        active.currentTool = null;
-        active.phase = 'model';
+        active.inFlight?.delete(view.call_id ?? view.tool);
+        active.currentTool = active.inFlight?.values().next().value ?? null;
+        active.phase = active.currentTool ? 'tool' : 'model';
       } else if (type === 'agent_end') {
         active.phase = 'finishing';
         active.stopReason = typeof view?.stop_reason === 'string' ? view.stop_reason : null;

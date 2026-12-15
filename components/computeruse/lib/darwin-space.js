@@ -14,6 +14,10 @@ export function createSpaceDispatch(dispatch){
  const bindings=new Map();
  return{async run(input){
   const owner=String(input.ownerId||''),bound=bindings.get(owner),space=wantsSpace(input)||Boolean(bound),request={...input};
+  // The native helper has a single lease. Explicit real requests must not inherit a Space.
+  if (bound && input.mouseMode === 'real') {
+    return {ok:false,error_code:'space_lease_active',error:'Release the bound Space before using real mode.',action_applied:false};
+  }
   if (input.virtualDesktopOnly && input.action !== 'takeover_start' && !bound) {
     return {ok:false,error_code:'virtual_desktop_required',error:'This session must bind a Mission Control Space window first.',action_applied:false};
   }
@@ -21,6 +25,9 @@ export function createSpaceDispatch(dispatch){
   const result=await dispatch(request);
   if(result.ok&&input.action==='takeover_start'&&space)bindings.set(owner,request.windowHandle);
   if(result.ok&&input.action==='takeover_stop')bindings.delete(owner);
+  if (bound && input.virtualDesktopOnly && input.action === 'app_list' && Array.isArray(result.windows)) {
+    return {...result, windows: result.windows.filter(window => window.window_handle === bound)};
+  }
   return result;
  },clear(){bindings.clear();},size:()=>bindings.size};
 }

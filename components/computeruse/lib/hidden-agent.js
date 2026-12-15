@@ -981,6 +981,8 @@ public static class NmAgentWindow
   public static extern int GetDIBits(IntPtr hdc, IntPtr bitmap, uint start, uint lines, byte[] bits, ref BITMAPINFO info, uint usage);
 
   public const uint WM_MOUSEMOVE = 0x0200;
+  public const uint WM_RBUTTONDOWN = 0x0204;
+  public const uint WM_RBUTTONUP = 0x0205;
   public const uint WM_LBUTTONDOWN = 0x0201;
   public const uint WM_LBUTTONUP = 0x0202;
   public const uint WM_KEYDOWN = 0x0100;
@@ -1757,6 +1759,21 @@ function Get-NmUnheldWindowPids {
   return $listed
 }
 
+function Get-NmChildren($parent) {
+    $children = [System.Collections.Generic.List[object]]::new()
+    foreach ($fact in [NmAgentWindow]::ChildWindows($parent)) {
+      $children.Add(@{
+        handle = ('0x' + ([long]$fact.Handle).ToString('x'))
+        title = [string]$fact.Title
+        class_name = [string]$fact.ClassName
+        pid = [int]$fact.ProcessId
+        client = @{ width = [int]$fact.ClientWidth; height = [int]$fact.ClientHeight }
+        visible = [bool]$fact.Visible
+      })
+    }
+    return $children
+}
+
 function Invoke-NmAgentRequest {
   param([string]$Line)
   $request = $null
@@ -1820,17 +1837,7 @@ function Invoke-NmAgentRequest {
 
   if ($op -eq 'children') {
     $parent = ConvertTo-NmHandle -Value ([string]$request.handle)
-    $children = @()
-    foreach ($fact in [NmAgentWindow]::ChildWindows($parent)) {
-      $children += @{
-        handle = ('0x' + ([long]$fact.Handle).ToString('x'))
-        title = [string]$fact.Title
-        class_name = [string]$fact.ClassName
-        pid = [int]$fact.ProcessId
-        client = @{ width = [int]$fact.ClientWidth; height = [int]$fact.ClientHeight }
-        visible = [bool]$fact.Visible
-      }
-    }
+    $children = @(Get-NmChildren $parent)
     return (New-NmLine -Id $id -Ok $true -Fields @{
       handle = [string]$request.handle
       is_window = [bool][NmAgentWindow]::IsWindow($parent)
@@ -1851,12 +1858,15 @@ function Invoke-NmAgentRequest {
         is_window = [bool][NmAgentWindow]::IsWindow($target)
       })
     }
+    $controls = @()
+    if ($request.include_children) { $controls = @(Get-NmChildren $target) }
     $bytes = [System.IO.File]::ReadAllBytes($outPath)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $digest = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
     return (New-NmLine -Id $id -Ok $true -Fields @{
       handle = [string]$request.handle
       path = $outPath
+      children = $controls
       bytes = [int]$bytes.Length
       sha256 = $digest
       width = [int]$width
@@ -1872,10 +1882,15 @@ function Invoke-NmAgentRequest {
     $y = [int]$request.y
     $point = [NmAgentWindow]::PointLParam($x, $y)
     $moved = [NmAgentWindow]::Post($target, [NmAgentWindow]::WM_MOUSEMOVE, [IntPtr]::Zero, [IntPtr][long]$point)
-    $down = [NmAgentWindow]::Post($target, [NmAgentWindow]::WM_LBUTTONDOWN, [IntPtr][long]1, [IntPtr][long]$point)
-    $up = [NmAgentWindow]::Post($target, [NmAgentWindow]::WM_LBUTTONUP, [IntPtr]::Zero, [IntPtr][long]$point)
+    $right = $request.button -eq 'right'
+    $downMsg = if ($right) { [NmAgentWindow]::WM_RBUTTONDOWN } else { [NmAgentWindow]::WM_LBUTTONDOWN }
+    $upMsg = if ($right) { [NmAgentWindow]::WM_RBUTTONUP } else { [NmAgentWindow]::WM_LBUTTONUP }
+    $mask = if ($right) { 2 } else { 1 }
+    $down = [NmAgentWindow]::Post($target, $downMsg, [IntPtr][long]$mask, [IntPtr][long]$point)
+    $up = [NmAgentWindow]::Post($target, $upMsg, [IntPtr]::Zero, [IntPtr][long]$point)
     return (New-NmLine -Id $id -Ok $true -Fields @{
       handle = [string]$request.handle
+      button = $(if ($right) { 'right' } else { 'left' })
       x = $x
       y = $y
       is_window = [bool][NmAgentWindow]::IsWindow($target)
@@ -2823,6 +2838,7 @@ export function hiddenAgentRequest(pipeName, request, options = {}) {
     let settled = false;
     let buffer = '';
     const socket = net.connect(`\\\\.\\pipe\\${pipeName}`);
+    socket.setEncoding('utf8');
     const finish = (value) => {
       if (settled) return;
       settled = true;
