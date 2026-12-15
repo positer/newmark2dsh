@@ -1,5 +1,9 @@
 # Package overview
 
+## 0.3.120 · NewMate continuity
+
+NewMate assembles the full canonical tag directory with its persona, retrieves passages separately, and carries memory changes across background sweeps. The computer-use adapter returns ordered before/after frames for Windows desktop input. The agent bridge keeps tool results paired and applies memory updates between exchanges.
+
 ## 0.3.117 · Execution hosts
 
 MemoryLab exposes four shared reads, Agent API exposes state and catalog, NewMate exposes state, and heartBeat exposes activity and goal recovery across host selections. ComputerUse skips the local overlay on remote calls. The public registry contains 37 tools. Windows interactive capture and pointer checks remain unverified for this release.

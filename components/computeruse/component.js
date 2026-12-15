@@ -18,7 +18,7 @@
  */
 
 import { causeChain, createErrorLog, describeError } from '../../lib/errors.js';
-import { afterParameter, executeWithObservation, virtualActions } from './lib/desktop-actions.js';
+import { clicksParameter, afterParameter, executeWithObservation, virtualActions } from './lib/desktop-actions.js';
 import { computerUseOwner } from '../../lib/cu-caller.js';
 import { CU_SHORTCUTS, shortcutTable } from './lib/shortcuts.js';
 
@@ -453,6 +453,15 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
             observeLeaseArgs(translated, result);
             return result;
           },
+          // Internal eye for the automatic input context in desktop-actions. It is not an
+          // action the model can request and bypasses no lease: it only reads the visible screen.
+          async captureFullScreen() {
+            const backend = await loadBackend();
+            if (!backend) return UNAVAILABLE('capture_screen');
+            if (isOfficialActive()) return { ok: false, action: 'capture_screen', code: 'official_cu_active', action_applied: false,
+              error: 'Automatic real-desktop context capture is unavailable while official DSH Computer Use is active.' };
+            return runBackend(backend, { action: 'capture_screen', imageDir: captionDir, ownerId: 'auto-screen-context', skipLease: true });
+          },
         },
         {
           name: 'screen_capture',
@@ -515,17 +524,19 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
         description: 'Newmark virtual-desktop Computer Use. Use official DSH Computer Use for the physical desktop. '
           + `Start with takeover_start, mouse_mode:"virtual" and desktop:"${virtualDesktop}". `
           + (virtualDesktop === 'space' ? 'Bind a fresh window_handle from the intended Mission Control Space. Input is shared. '
-            : 'Optional launch starts a program on your private desktop. ')
+            : 'Optional launch starts a program on your private desktop; give an absolute executable or DLL path. ')
           + (process.platform === 'linux' ? 'Use X11 client pixels. ' : '')
-          + 'Prefer observe_after:true with window_handle for input and visual feedback in one call. Check the result before continuing. '
+          + (process.platform === 'win32' ? 'For a known click sequence in one stable window use ONE app_click with clicks:[{x,y,button},...] and omit top-level x/y/button. ' : '')
+          + 'Every delivered input automatically returns independent full-screen BEFORE and AFTER captures together in that same result, with per-delivery timestamps and captions; use them as feedback. observe_after:true is optional and adds a separate requested window image. Never replay input. Do not add a baseline app_observe before a known click sequence: the first BEFORE capture is the baseline. When the lease state and target are already known (for example a fresh real takeover with a stable window_handle), you may emit takeover_start, the ONE batched app_click, and takeover_stop together in the SAME assistant turn; they execute serially and all captures return together next.'
           + 'Use app_list, app_observe, app_activate, app_click, app_type, app_scroll or app_key on the same session. '
-          + 'Use app_observe with format:"png" for screenshots. Always release your virtual lease with takeover_stop.',
+          + 'Release the virtual lease with takeover_stop; when it returns ok, do not call mode_report or another verification tool—reply with the result. Use app_observe with format:"png" only when a separate requested window read is needed.',
         parameters: {
           ...desktopTool.parameters,
           properties: {
             ...Object.fromEntries(virtualParameters.map((name) => [name, desktopTool.parameters.properties[name]])),
             action: { type: 'string', enum: actions },
             observe_after: afterParameter,
+            ...(process.platform === 'win32' ? { clicks: clicksParameter } : {}),
             button: { type: 'string', enum: ['left', 'right'] },
             desktop: { type: 'string', enum: [virtualDesktop], description: 'Required on takeover_start.' },
             mouse_mode: { type: 'string', enum: ['virtual'] },
@@ -534,6 +545,7 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
         },
         execute(args, execution) {
           const action = args?.action;
+          if (args?.clicks !== undefined && process.platform !== 'win32') return {ok:false,code:'unsupported_clicks',action_applied:false};
           if (!actions.includes(action) || args.dry_run || args.dryRun
             || (args.button != null && !['left','right'].includes(args.button))
             || (args.launch != null && (virtualDesktop !== 'hidden' || action !== 'takeover_start'))
@@ -551,8 +563,17 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
               shared_input: virtualDesktop === 'space' };
           }
           const params = Object.fromEntries(virtualParameters.filter((key) => Object.hasOwn(args, key)).map((key) => [key, args[key]]));
+          const captureFullScreen = process.platform === 'win32' ? async (request, exec) => {
+            const backend = await loadBackend();
+            if (!backend) return UNAVAILABLE('capture_screen');
+            if (typeof backend.captureHiddenFullScreen !== 'function') return { ok: false, code: 'hidden_screen_capture_unavailable', error: 'This backend has no hidden whole-screen capture.' };
+            const ownerId = computerUseOwner(exec) || String(request?.request?.owner_id || 'dsh');
+            const shot = await backend.captureHiddenFullScreen({ ownerId, mouseMode: 'virtual', imageDir: captionDir });
+            reportOutcome('capture_screen', shot);
+            return shot;
+          } : undefined;
           return executeWithObservation(desktopTool, { ...params, action, desktop: args.desktop,
-            mouse_mode: 'virtual', observe_after: args.observe_after }, execution);
+            mouse_mode: 'virtual', clicks: args.clicks, observe_after: args.observe_after }, execution, { captureFullScreen });
         },
       }];
     },

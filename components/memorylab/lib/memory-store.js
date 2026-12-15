@@ -1334,10 +1334,10 @@ export class MemoryLabStore {
         sortedUnique([...(canonicalByGroup.get(String(hint.canonical)) || []), ...names.filter((name) => name !== String(hint.canonical))]),
       );
     }
-    const tagOrder = [];
+    const tagOrder = new Set();
     for (const name of Object.keys(raw.tags && typeof raw.tags === 'object' && !Array.isArray(raw.tags) ? raw.tags : {})) {
       const normalized = normalizeTagName(name);
-      if (normalized && !tagOrder.includes(normalized)) tagOrder.push(normalized);
+      if (normalized) tagOrder.add(normalized);
     }
 
     const bySlug = new Map();
@@ -1419,7 +1419,7 @@ export class MemoryLabStore {
 
     const names = orderByOriginal(
       Object.keys(tags).map((name) => ({ slug: name })),
-      tagOrder,
+      [...tagOrder],
     ).map((entry) => entry.slug);
     const sortedTags = {};
     for (const name of names) {
@@ -1617,6 +1617,38 @@ export class MemoryLabStore {
   }
 
   // -- tag-graph navigation (read-only) -------------------------------------
+
+  /**
+   * Every canonical tag name in the whole MemoryLab tree — the table of contents only.
+   *
+   * This is metadata for the model's initialization prefix: the names say which topics the
+   * store already knows about, so it can choose a subject and query passages directly instead
+   * of walking root_tags/subtag_tree first. It deliberately carries NO component slugs, titles,
+   * descriptions, counts per tag or memory bodies; those remain behind the normal retrieval
+   * tools. Canonical names only (already '#'-prefixed and deterministic sorted); aliases are
+   * alternate spellings, not additional tags. An unreadable index reports ok:false instead of
+   * pretending the store is empty. Normalize the same document as loadIndex,
+   * but never invoke its backup restore/quarantine path from a persona read.
+   */
+  tagDirectory() {
+    const result = (status, names = []) => ({
+      ok: status !== 'error', readOnly: true, status, count: names.length, names: [...names],
+      ...(status === 'error' ? { error: { code: 'INDEX_UNREADABLE', message: 'MemoryLab tag directory is unavailable.' } } : {}),
+    });
+    try {
+      const raw = fs.readFileSync(this.indexPath, 'utf8');
+      // Compare the actual bytes, including same-size edits with restored mtime.
+      if (this.directoryCache?.raw === raw) return result('ok', this.directoryCache.names);
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result('error');
+      const { index } = this.normalizeIndex(parsed);
+      const names = Object.keys(index.tags).filter(name => name.startsWith('#')).sort(compareStrings);
+      this.directoryCache = { raw, names };
+      return result('ok', names);
+    } catch (error) {
+      return result(error?.code === 'ENOENT' ? 'missing' : 'error');
+    }
+  }
 
   /**
    * The ROOT parent tags: every tag with no parent, sized so a caller can choose one.

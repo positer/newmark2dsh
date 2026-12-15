@@ -516,6 +516,18 @@ export function failureText(failure) {
  * the receipt reads `message.diagnostic` and a retry that left no trace would make "succeeded on
  * the fourth attempt during an outage" indistinguishable from "succeeded immediately".
  */
+// A provider may ignore cancellation while opening or reading a connection.
+// Stop waiting immediately. Late chunks are ignored and cannot dispatch a tool.
+function untilAbort(work, signal) {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('aborted'));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve(work).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 export function createLlmStreamFn(llm, selection, options = {}) {
   const projectedMessages = new WeakMap();
   // Bind each run to its original provider/model, including later turns and retries.
@@ -568,6 +580,10 @@ export function createLlmStreamFn(llm, selection, options = {}) {
            * `throwIfAborted` is what reports the cancellation. */
           if (ctx.signal?.aborted) return;
           attempts += 1;
+          const mark = phase => {
+            try { options.onTiming?.(phase); } catch { /* diagnostic only */ }
+          };
+          mark('request');
           /* The service refusing the call EAGERLY (rather than failing the stream) is the one
            * failure that never reaches the loop as a message. It is kept as a rememberable
            * refusal and retried on the same terms as the streamed failures, so the two shapes
@@ -577,7 +593,8 @@ export function createLlmStreamFn(llm, selection, options = {}) {
             if(typeof llm.prepareCall==='function'){
               // The same resolver used by DSH conversations; a prepared call is single-use.
               const config={provider,model,...selection.reasoningEffort===undefined?{}:{reasoningEffort:selection.reasoningEffort},...Number.isFinite(options.maxTokens)?{maxTokens:options.maxTokens}:{}};
-              const prepared=await llm.prepareCall(config,ctx.signal);
+              const prepared=await untilAbort(llm.prepareCall(config,ctx.signal),ctx.signal);
+              ctx.signal?.throwIfAborted();
               if(prepared?.config?.provider!==provider||prepared.config.model!==model||typeof prepared.stream!=='function')throw Object.assign(Error('DSH prepared call changed provider/model or has no stream'),{code:'INVALID_PREPARED_CALL'});
               stream=prepared.stream({...generate,...prepared.config});
             }else stream = llm.stream(generate);
@@ -631,11 +648,17 @@ export function createLlmStreamFn(llm, selection, options = {}) {
             pendingThinking.push({ type: 'thinking', text: reasoning });
             wake();
           };
-          const collecting = collectAssistant(stream, modelId, (chunk) => {
+          let first = true;
+          const collecting = untilAbort(collectAssistant(stream, modelId, (chunk) => {
+            ctx.signal?.throwIfAborted();
+            if (first && ['reasoning-delta','text-delta','tool-call-delta','block-end'].includes(chunk?.type)) {
+              first = false;
+              mark('firstOutput');
+            }
             if (chunk?.type !== 'reasoning-delta' || typeof chunk.text !== 'string' || chunk.text.length === 0) return;
             reasoning += chunk.text;
             publishThinking(false);
-          }, { signal: ctx.signal, BlockAssembler: options.BlockAssembler }).then(
+          }, { signal: ctx.signal, BlockAssembler: options.BlockAssembler }), ctx.signal).then(
             (value) => { message = value; settled = true; publishThinking(true); wake(); return value; },
             (error) => { settleError = error; settled = true; publishThinking(true); wake(); return undefined; },
           );
@@ -646,6 +669,7 @@ export function createLlmStreamFn(llm, selection, options = {}) {
           }
           try {
             const value = await collecting;
+            mark('modelEnd');
             if (settleError !== null) throw settleError;
             message = value;
           } catch (error) {

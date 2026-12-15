@@ -98,7 +98,7 @@ export function createLoopStatus(now = Date.now) {
     chars: 0,
     /** The model's own reasoning while the turn streams; live-only, replaced as it grows. */
     thinking: { text: '', at: null, truncated: false },
-    used: new Set(),
+    used: new Set(), timings: [], usage: null,
     cleanup: { attempted: false, at: null },
   });
 
@@ -142,7 +142,7 @@ export function createLoopStatus(now = Date.now) {
         turns: 0, toolCalls: 0, currentTool: null,
         stopReason: null, error: null, events: [], dropped: 0,
         thinking: { text: '', at: null, truncated: false },
-        cleanup: { attempted: false, at: null },
+        cleanup: { attempted: false, at: null }, usage: null,
       };
     }
     return {
@@ -154,6 +154,8 @@ export function createLoopStatus(now = Date.now) {
       finishedAt: run.finishedAt,
       elapsedMs: Math.max(0, (run.finishedAt ?? now()) - run.startedAt),
       turns: run.turns,
+      timings: run.timings.map(row => ({...row})),
+      usage: run.usage ? { ...run.usage } : null,
       toolCalls: run.toolCalls,
       currentTool: run.currentTool,
       stopReason: run.stopReason,
@@ -172,6 +174,17 @@ export function createLoopStatus(now = Date.now) {
       last = null;
     },
     /** One loop event, exactly as agent-api's receipt view carries it. Ignored outside a run. */
+    mark(phase) {
+      if (!active) return;
+      const at = now();
+      if (phase === 'request') {
+        active.timings.push({ turn: active.turns, startMs: at - active.startedAt });
+        if (active.timings.length > 32) active.timings.shift();
+      } else {
+        const row = active.timings.at(-1);
+        if (row && ['modelEnd','firstOutput'].includes(phase)) row[phase + 'Ms'] = at - active.startedAt - row.startMs;
+      }
+    },
     event(view) {
       if (!active) return;
       const type = String(view?.type ?? '');
@@ -209,6 +222,8 @@ export function createLoopStatus(now = Date.now) {
         active.phase = 'model';
         if (Number.isFinite(view?.turn)) active.turns = Math.max(active.turns, view.turn);
       } else if (type === 'tool_execution_start') {
+        const row = active.timings.at(-1);
+        if (row && !active.currentTool) row.toolsStartMs = now() - active.startedAt;
         active.phase = 'tool';
         active.currentTool = typeof view?.tool === 'string' ? view.tool : null;
         active.inFlight ??= new Map();
@@ -221,6 +236,8 @@ export function createLoopStatus(now = Date.now) {
         active.inFlight?.delete(view.call_id ?? view.tool);
         active.currentTool = active.inFlight?.values().next().value ?? null;
         active.phase = active.currentTool ? 'tool' : 'model';
+        const row = active.timings.at(-1);
+        if (row && !active.currentTool && row.toolsStartMs != null) row.toolsMs = now() - active.startedAt - row.toolsStartMs;
       } else if (type === 'agent_end') {
         active.phase = 'finishing';
         active.stopReason = typeof view?.stop_reason === 'string' ? view.stop_reason : null;
@@ -240,6 +257,15 @@ export function createLoopStatus(now = Date.now) {
       if (!active) return;
       active.cleanup.attempted = true;
       active.cleanup.at = now();
+    },
+    /** Attach bounded numeric provider usage from the finished envelope; diagnostic only. */
+    usage(value) {
+      if (!active || !value || typeof value !== 'object' || Array.isArray(value)) return;
+      const clean = {};
+      for (const [key, val] of Object.entries(value)) {
+        if ((typeof val === 'number' && Number.isFinite(val)) || (typeof val === 'string' && val.length <= 80)) clean[key] = val;
+      }
+      if (Object.keys(clean).length) active.usage = clean;
     },
     /**
      * Settle the run. `phase` is the durable task's own outcome ('done' | 'failed' | 'paused' |

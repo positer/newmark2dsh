@@ -73,16 +73,28 @@ export async function visualToolContent(name, result, view, selection, signal, o
     if (blocks.length > 0) return blocks;
   }
   const text = { type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) };
-  if (!['computer_use', 'screen_capture'].includes(name) || !result?.image_path || result.must_reacquire_full_observation === true) return [text];
+  if (!['computer_use', 'screen_capture'].includes(name)) return [text];
+  let auto = [];
+  if (autoScreenShots(result).length) {
+    try {
+      auto = await autoScreenContextBlocks(result, view, selection, signal);
+    } catch (error) {
+      if (error?.code === 'visual_model_unavailable' || error?.code === 'visual_store_unavailable') {
+        return [text, { type: 'text', text: '[visual] 当前授权模型未声明图像输入能力，自动前后全屏截图仅返回元数据。' }];
+      }
+      throw error;
+    }
+  }
+  if (!result?.image_path || result.must_reacquire_full_observation === true) return [text, ...auto];
   try {
     await requireVision(view, selection);
   } catch (error) {
     if (error?.code === 'visual_model_unavailable' || error?.code === 'visual_store_unavailable') {
-      return [text, { type: 'text', text: '[visual] 当前授权模型未声明图像输入能力，已仅返回结构化桌面状态（不含截图像素）。' }];
+      return [text, ...auto, { type: 'text', text: '[visual] 当前授权模型未声明图像输入能力，已仅返回结构化桌面状态（不含截图像素）。' }];
     }
     throw error;
   }
-  return [text, ...await captureImages(result, view, signal)];
+  return [text, ...auto, ...await captureImages(result, view, signal)];
 }
 
 export async function publicCaptureImages(result, view, selection, signal) {
@@ -90,7 +102,53 @@ export async function publicCaptureImages(result, view, selection, signal) {
   return captureImages(result, view, signal);
 }
 
-async function captureImages(result, view, signal) {
+/** Automatic captures are independent of observe_after; both phases travel with this result. */
+function autoScreenShots(result) {
+  const pairs = result?.auto_screen_context?.pairs;
+  if (!Array.isArray(pairs)) return [];
+  const shots = [];
+  for (const pair of pairs) for (const phase of ['before', 'after']) {
+    const shot = pair?.[phase];
+    if (shot?.ok === true && shot.image_path) shots.push(shot);
+  }
+  return shots;
+}
+
+// Each auto capture gets its own caption block immediately before its image. The two halves
+// are stored together, so an attachment failure is reported without discarding delivered input.
+export async function autoScreenContextBlocks(result, view, selection, signal) {
+  const shots = autoScreenShots(result);
+  if (!shots.length) return [];
+  await requireVision(view, selection);
+  const loaded = [];
+  for (const shot of shots) {
+    try {
+      loaded.push({ shot, input: await readCapture(shot, signal) });
+    } catch (error) {
+      loaded.push({ shot, error });
+    }
+  }
+  const inputs = loaded.filter(row => row.input).map(row => row.input);
+  const blocks = inputs.length ? await storeImages(inputs, view, signal) : [];
+  const output = [];
+  let index = 0;
+  for (const row of loaded) {
+    const phase = String(row.shot.phase || 'capture').toUpperCase();
+    if (row.error) {
+      output.push({ type: 'text', text: '[automatic full-screen ' + phase + '] image unavailable: ' + String(row.error?.message || row.error) });
+      continue;
+    }
+    output.push({ type: 'text', text: String(row.shot.caption || ('[automatic full-screen ' + phase + '] ' + String(row.shot.at_iso || ''))) });
+    output.push(blocks[index++]);
+  }
+  return output;
+}
+
+export async function publicAutoScreenContextBlocks(result, view, selection, signal) {
+  return autoScreenContextBlocks(result, view, selection, signal);
+}
+
+async function readCapture(result, signal) {
   const target = await fs.realpath(result.image_path);
   const linuxRoot = process.platform === 'linux' ? '/tmp/newmark2dsh-cu-' + process.getuid() : null;
   let captureRoot;
@@ -112,5 +170,10 @@ async function captureImages(result, view, signal) {
   if (!data.length || data.length > MAX_BYTES || !['image/png','image/jpeg','image/webp','image/gif'].includes(mediaType)) {
     throw fail('invalid_images', 'Unsupported capture format or size');
   }
-  return storeImages([{ data, mediaType }], view, signal);
+  return { data, mediaType };
+}
+
+async function captureImages(result, view, signal) {
+  const input = await readCapture(result, signal);
+  return storeImages([input], view, signal);
 }

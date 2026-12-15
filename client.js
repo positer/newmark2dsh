@@ -2496,6 +2496,7 @@ function readPageGlobals() {
                 {id:'proactive_self_activation',label:'主动自激活',labelEn:'Proactive Activation',kind:'automatic',displayInPage:false,aliases:['self_activation','forced_proactive','measurement','proactive','auto']},
                 {id:'chat_input',label:'聊天输入',labelEn:'Chat Input',kind:'user',displayInPage:true,aliases:['page','web','chat','user_chat','ui']},
                 {id:'wechat_clawbot',label:'微信 ClawBot',labelEn:'WeChat ClawBot',kind:'user',displayInPage:true,aliases:['wechat','clawbot','wechat-clawbot','wx']},
+                {id:'dsh_conversation',label:'DSH 对话',labelEn:'DSH Conversation',kind:'user',displayInPage:true,aliases:['dsh','dsh_chat','dsh-chat','dsh_session','dsh-conversation','dsh_native']},
               ];
               const map=new Map(),aliases=new Map();
               for(const item of [...defaults,...(Array.isArray(state.messageSources?.sources)?state.messageSources.sources:[])]){
@@ -2570,6 +2571,26 @@ function readPageGlobals() {
             },[]);
             const pending=tasks.some(t=>['pending','running'].includes(t.status));
             const hasDraft=Boolean(text.trim());
+            const interruptId = state.agentLoop?.running ? state.agentLoop.runId
+              : state.interaction?.running ? state.interaction.taskId : null;
+            React.useEffect(() => {
+              let first = null;
+              function escape(event) {
+                if (event.repeat || event.isComposing) return;
+                if (event.key !== 'Escape' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+                  first = null;
+                  return;
+                }
+                const at = performance.now();
+                if (first === null || at - first > 500) { first = at; return; }
+                first = null;
+                event.preventDefault();
+                event.stopPropagation();
+                post({ action:'interrupt', id:interruptId }).catch(error => setError(error.message));
+              }
+              window.addEventListener('keydown', escape, {capture:true});
+              return () => window.removeEventListener('keydown', escape, {capture:true});
+            }, [interruptId]);
             React.useEffect(()=>{if(!threadId)return;const timer=setTimeout(()=>{fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:'attention',id:threadId,editing:hasDraft,client:readerClient.current,sequence:++readerSequence.current})}).catch(()=>{});},250);return()=>clearTimeout(timer);},[threadId,hasDraft]);
 
             /** The three kinds of tool NewMate uses, as the short verb the page shows. */
@@ -3231,6 +3252,22 @@ function readPageGlobals() {
                     }),
                     model.busy ? h('span', { className: 'nmc-unit' }, tr('写入中…', 'Saving…', locale)) : null),
                 }),
+            state?.selected && (state.reasoning?.efforts?.length || state.reasoningEffort)
+              ? h(ConfigField, {
+                  id: 'nmc-effort', label: tr('思考档位', 'Reasoning effort', locale), inline: true,
+                  control: h(ConfigSelect, {
+                    id: 'nmc-effort', label: tr('思考档位', 'Reasoning effort', locale),
+                    value: state.reasoningEffort || '',
+                    options: [
+                      { value: '', label: tr('模型默认', 'Model default', locale) + (state.reasoning?.defaultEffort ? ' · ' + state.reasoning.defaultEffort : '') },
+                      ...(state.reasoning?.efforts || []).map(e => ({ value: e.id, label: e.name || e.id })),
+                      ...(state.reasoningEffort && !state.reasoning?.efforts?.some(e => e.id === state.reasoningEffort)
+                        ? [{value: state.reasoningEffort, label: state.reasoningEffort + tr('（未验证）', ' (unverified)', locale)}] : []),
+                    ],
+                    disabled: model.busy || !model.loaded || state.editable === false,
+                    onChange: value => model.save(state.selected.provider, state.selected.model, value),
+                  }),
+                }) : null,
             state !== null && Array.isArray(state.failures) && state.failures.length > 0
               ? h(ConfigNote, null, tr('provider 枚举失败：', 'Provider enumeration failed: ', locale) + state.failures.map(failure => (failure.id || failure.name) + ': ' + failure.message).join(' · '))
               : null,
@@ -3961,14 +3998,14 @@ function readPageGlobals() {
           }, []);
 
           /** Persist one model choice, then ask what is true. Never optimistic. */
-          const saveModel = (provider, model) => {
+          const saveModel = (provider, model, reasoningEffort = '') => {
             if (!provider || !model) return;
             setModelBusy(true);
             setModelError('');
             fetch('/newmark-core/components', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ component: 'model', provider, model }),
+              body: JSON.stringify({ component: 'model', provider, model, reasoningEffort }),
             })
               .then(response => response.json().catch(() => ({})).then(body => ({ ...body, httpStatus: response.status, ok: body && body.ok === true })))
               .then(result => {

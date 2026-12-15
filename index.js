@@ -63,7 +63,7 @@ import {
   enumerateModelCatalog,
   normaliseSelection,
   resolveSelection,
-  selectionIsListed,
+  selectionIsListed, modelEfforts,
 } from './lib/model-selection.js';
 
 /** The page global this row publishes. */
@@ -141,6 +141,7 @@ export const Config = schema
             'refuses rather than substituting a default.',
         )
         .default(''),
+      reasoningEffort: schema.string().description('DSH reasoning effort ID for this approved model. Empty uses provider defaults.').default(''),
       modelProvider: schema
         .string()
         .description('The provider route the authorised model belongs to, e.g. deepseek-official.')
@@ -364,6 +365,7 @@ export function apply(ctx, config) {
       const selection = normaliseSelection({
         provider: liveConfig().modelProvider,
         model: liveConfig().model,
+        reasoningEffort: liveConfig().reasoningEffort,
       });
       if (!selection.ok) return {};
       return {
@@ -523,6 +525,8 @@ export function apply(ctx, config) {
                 // What the agent-api component will read this instant, because it reads the
                 // same accessor — so the panel and the run cannot be looking at two models.
                 selected: resolved.selected,
+                reasoningEffort: selection.reasoningEffort || '',
+                reasoning: resolved.selectedListed ? await modelEfforts(maybe('llm'), selection.provider, selection.model) : null,
                 selectedListed: resolved.selectedListed,
                 defaultSelection: catalog.defaultSelection.ok ? catalog.defaultSelection : null,
                 models: catalog.models,
@@ -660,6 +664,11 @@ export function apply(ctx, config) {
             if (name === MODEL_COMPONENT_KEY) {
               const provider = typeof parsed.provider === 'string' ? parsed.provider.trim() : '';
               const model = typeof parsed.model === 'string' ? parsed.model.trim() : '';
+              const effort = parsed.reasoningEffort ?? '';
+              if (typeof effort !== 'string' || (effort && !(await modelEfforts(maybe('llm'), provider, model))?.efforts.some(e => e.id === effort))) {
+                send(400, { ok: false, component: MODEL_COMPONENT_KEY, error: 'unsupported_reasoning_effort' });
+                return;
+              }
               const entry = ctx.fiber?.entry;
               const configEditor = maybe('configEditor');
 
@@ -739,6 +748,7 @@ export function apply(ctx, config) {
                     ...current,
                     model,
                     modelProvider: provider,
+                    ...(effort || current.reasoningEffort ? { reasoningEffort: effort } : {}),
                   }));
                 } catch (error) {
                   failures.record({
@@ -757,7 +767,7 @@ export function apply(ctx, config) {
                   provider: live.modelProvider,
                   model: live.model,
                 });
-                const ok = persisted.ok && persisted.provider === provider && persisted.model === model;
+                const ok = persisted.ok && persisted.provider === provider && persisted.model === model && (live.reasoningEffort || '') === effort;
                 const result = {
                   ok,
                   component: MODEL_COMPONENT_KEY,

@@ -954,6 +954,12 @@ public static class NmAgentWindow
   public static extern IntPtr GetWindowDC(IntPtr hWnd);
 
   [DllImport("user32.dll")]
+  public static extern IntPtr GetDC(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern int GetSystemMetrics(int index);
+
+  [DllImport("user32.dll")]
   public static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
 
   [DllImport("gdi32.dll")]
@@ -976,6 +982,9 @@ public static class NmAgentWindow
 
   [DllImport("gdi32.dll")]
   public static extern bool BitBlt(IntPtr destination, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint rop);
+
+  [DllImport("gdi32.dll")]
+  public static extern bool PatBlt(IntPtr destination, int x, int y, int width, int height, uint rop);
 
   [DllImport("gdi32.dll")]
   public static extern int GetDIBits(IntPtr hdc, IntPtr bitmap, uint start, uint lines, byte[] bits, ref BITMAPINFO info, uint usage);
@@ -1238,6 +1247,80 @@ public static class NmAgentWindow
       if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
       if (memoryDc != IntPtr.Zero) DeleteDC(memoryDc);
       ReleaseDC(hWnd, windowDc);
+    }
+  }
+
+  /**
+   * Read a whole-screen picture on this agent's own hidden desktop. A direct screen-DC copy is
+   * tried first (route 4). Windows does not expose an inactive hidden desktop as the input
+   * desktop, so that copy can fail; the measured fallback (route 5) fills a screen-sized canvas
+   * and composites every visible top-level window in Z order with PrintWindow on this same
+   * desktop. No pixel is read from the interactive desktop. On success the final out value is
+   * the count of composited windows; on failure it is a diagnostic stage code.
+   */
+  public static int CaptureDesktop(string path, out int width, out int height, out int route, out int detail)
+  {
+    width = 0; height = 0; route = 0; detail = 0;
+    int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
+    if (w <= 0 || h <= 0) { detail = 1001; return 0; }
+    IntPtr screenDc = GetDC(IntPtr.Zero);
+    if (screenDc == IntPtr.Zero) { detail = 1002; return 0; }
+    IntPtr memoryDc = IntPtr.Zero, bitmap = IntPtr.Zero, previous = IntPtr.Zero;
+    try
+    {
+      memoryDc = CreateCompatibleDC(screenDc);
+      if (memoryDc == IntPtr.Zero) { detail = 1003; return 0; }
+      bitmap = CreateCompatibleBitmap(screenDc, w, h);
+      if (bitmap == IntPtr.Zero) { detail = 1004; return 0; }
+      previous = SelectObject(memoryDc, bitmap);
+      bool direct = BitBlt(memoryDc, 0, 0, w, h, screenDc, 0, 0, SRCCOPY);
+      int composed = 0;
+      if(!direct)
+      {
+        if (!PatBlt(memoryDc, 0, 0, w, h, 0x00000042)) { detail = 1005; return 0; }
+        WindowFact[] facts = TopLevelWindows();
+        for (int i = facts.Length - 1; i >= 0; i--)
+        {
+          WindowFact fact = facts[i];
+          if (!fact.Visible || fact.Minimized || fact.Right <= fact.Left || fact.Bottom <= fact.Top) continue;
+          if (fact.Right <= 0 || fact.Bottom <= 0 || fact.Left >= w || fact.Top >= h) continue;
+          IntPtr hwnd = new IntPtr(fact.Handle);
+          if (!IsWindow(hwnd)) continue;
+          int ww = fact.Right - fact.Left, wh = fact.Bottom - fact.Top;
+          IntPtr tempDc = CreateCompatibleDC(memoryDc);
+          if (tempDc == IntPtr.Zero) continue;
+          IntPtr tempBitmap = CreateCompatibleBitmap(memoryDc, ww, wh);
+          if (tempBitmap == IntPtr.Zero) { DeleteDC(tempDc); continue; }
+          IntPtr tempPrevious = SelectObject(tempDc, tempBitmap);
+          bool printed = PrintWindow(hwnd, tempDc, 2) || PrintWindow(hwnd, tempDc, 0);
+          if (printed && BitBlt(memoryDc, fact.Left, fact.Top, ww, wh, tempDc, 0, 0, SRCCOPY)) composed++;
+          SelectObject(tempDc, tempPrevious);
+          DeleteObject(tempBitmap);
+          DeleteDC(tempDc);
+        }
+        if (composed == 0) { detail = 1007; return 0; }
+      }
+      SelectObject(memoryDc, previous); previous = IntPtr.Zero;
+      byte[] bits = new byte[w * h * 4];
+      BITMAPINFO info = new BITMAPINFO();
+      info.bmiHeader.biSize = 40;
+      info.bmiHeader.biWidth = w;
+      info.bmiHeader.biHeight = -h;
+      info.bmiHeader.biPlanes = 1;
+      info.bmiHeader.biBitCount = 32;
+      info.bmiHeader.biCompression = 0;
+      info.bmiHeader.biSizeImage = (uint)(w * h * 4);
+      int lines = GetDIBits(memoryDc, bitmap, 0, (uint)h, bits, ref info, 0);
+      if (lines != h) { detail = 1006; return 0; }
+      WriteBmp(path, bits, w, h);
+      width = w; height = h; route = direct ? 4 : 5; detail = direct ? 0 : composed; return 1;
+    }
+    finally
+    {
+      if (previous != IntPtr.Zero && memoryDc != IntPtr.Zero) SelectObject(memoryDc, previous);
+      if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
+      if (memoryDc != IntPtr.Zero) DeleteDC(memoryDc);
+      ReleaseDC(IntPtr.Zero, screenDc);
     }
   }
 
@@ -1873,6 +1956,33 @@ function Invoke-NmAgentRequest {
       height = [int]$height
       route = [int]$route
       desktop = [NmAgentDesktop]::ThreadDesktopName()
+    })
+  }
+
+  if ($op -eq 'capture_desktop') {
+    $outPath = [string]$request.path
+    $width = 0; $height = 0; $route = 0; $lastError = 0
+    $ok = [NmAgentWindow]::CaptureDesktop($outPath, [ref]$width, [ref]$height, [ref]$route, [ref]$lastError)
+    if ($ok -ne 1) {
+      return (New-NmLine -Id $id -Ok $false -Fields @{
+        error = 'The hidden desktop screen copy produced no bitmap'
+        win32_error = [int]$lastError
+        desktop = [NmAgentDesktop]::ThreadDesktopName()
+      })
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($outPath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $digest = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    return (New-NmLine -Id $id -Ok $true -Fields @{
+      path = $outPath
+      bytes = [int]$bytes.Length
+      sha256 = $digest
+      width = [int]$width
+      height = [int]$height
+      route = [int]$route
+      captured_windows = [int]$lastError
+      desktop = [NmAgentDesktop]::ThreadDesktopName()
+      capture_method = $(if ($route -eq 4) { 'BitBlt(hidden-agent screen-dc, virtual-screen)' } else { 'PrintWindow composite of visible hidden-desktop windows onto full-screen canvas' })
     })
   }
 

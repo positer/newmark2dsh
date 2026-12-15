@@ -46,12 +46,19 @@ async function waitFor(directory,predicate,timeout=15000){
 }
 export function desktopTransfers(directoryRoot=root){
   if(!fs.existsSync(directoryRoot))return [];
-  return fs.readdirSync(directoryRoot,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&entry.name!=='bin').map(entry=>{
-    const directory=path.join(directoryRoot,entry.name),config=read(path.join(directory,'config.json')),status=read(path.join(directory,'status.json'));
+  return fs.readdirSync(directoryRoot,{withFileTypes:true}).filter(entry=>entry.isDirectory()&&entry.name!=='bin'&&!entry.name.startsWith('inspect-')).map(entry=>{
+    // Only brokers publish status.json. Recheck every pass without throwing
+    // two filesystem exceptions per archived or empty directory.
+    const directory=path.join(directoryRoot,entry.name);
+    const file=path.join(directory,'status.json');
+    if(!fs.existsSync(file))return null;
+    const status=read(file);
+    if(!status||!['prepared','concealing','concealed','active','parked'].includes(status.state))return null;
+    const config=read(path.join(directory,'config.json'));
     // A delayed paint/control thread is not a vanished mapping. Retain its
     // identity so return/cleanup can still address the original process; the
     // command handshake separately proves that the broker answered.
-    if(!config||!status||!['prepared','concealing','concealed','active','parked'].includes(status.state)||!alive(status.pid))return null;
+    if(!config||!alive(status.pid))return null;
     // Old records may refer to a PID reused by an unrelated app. A stale
     // heartbeat is accepted only after checking its recorded creation time.
     if(!(Date.now()-Date.parse(status.utc)<=5000)&&!sameBroker(status))return null;

@@ -1077,7 +1077,7 @@ export function createAgentApi({
     const runSet = runContext?.quietHint ? { tools: [], withheld: [] }
       : buildRunTools(view, toolFilter, controller.signal, runCall.scope, runReach, selection, runContext?.privateTools);
     const runTools = runSet.tools;
-    const streamFn = createLlmStreamFn(view.llm, selection, { sessionId: `newmark-run-${randomUUID()}`, ...(runContext?.quietHint ? { maxTokens: 160 } : {}) });
+    const streamFn = createLlmStreamFn(view.llm, selection, { sessionId: `newmark-run-${randomUUID()}`, onTiming: runContext?.onTiming, ...(runContext?.quietHint ? { maxTokens: 160 } : {}) });
     const events = [];
     /**
      * The event log, bounded twice: a count and a character budget.
@@ -1152,6 +1152,7 @@ export function createAgentApi({
         {
           state: { model: selection, systemPrompt: runContext?.prefix ? `${runContext.prefix}\n\n${JUDGE_SYSTEM_PROMPT}` : JUDGE_SYSTEM_PROMPT, messages: [], tools: runTools },
           streamFn,
+          pollMemory: runContext?.pollMemory,
           pollSteer: runContext?.steer?.drain,
           hasSteer: runContext?.steer?.hasPending,
           onContextNearLimit: runContext?.onContextNearLimit,

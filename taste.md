@@ -1,5 +1,9 @@
 # Release engineering conventions
 
+## 0.3.120 · Memory and desktop boundaries
+
+Keep the authorized tool catalog stable across topics. Reuse a cached prefix only with a matching memory and catalog key. Preserve tool receipts and steering after a sweep snapshot. Keep physical and virtual captures isolated.
+
 ## 0.3.117 · Execution hosts
 
 Declare host independence per tool. Exercise allowed and rejected calls on the native registry. Keep interactive desktop results separate from simulated host routing.

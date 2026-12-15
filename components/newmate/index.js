@@ -5,7 +5,7 @@ import { createNewMate } from './component.js';
 import { resolveRoot } from '../../lib/root.js';
 import { embedJson } from '../../lib/embed.js';
 import { schema } from '../../lib/schema.js';
-import { createNewMateMcp, MCP_ROUTE } from './lib/mcp.js';
+import { createNewMateMcp, MCP_ROUTE, NEWMATE_WAKE_TASK_DESCRIPTION } from './lib/mcp.js';
 import { createConversationBridge } from './lib/conversations.js';
 import { createAskTool, NEWMATE_ASK_TOOL } from './lib/ask.js';
 import { createOfficialCuaBridge } from './lib/official-cua-bridge.js';
@@ -290,8 +290,8 @@ export function apply(ctx, config) {
     return () => { disposed = true; clearTimeout(boot); clearTimeout(timer); };
   }, 'newmate-workspace-monitor');
   for (const [toolName, action] of [['newmate_task', (a, e) => mate.wake(a.prompt, e)], ['newmate_state', () => { const s = mate.snapshot ? mate.snapshot() : mate.state(); const { watch: _w, ...rest } = s; return { ...rest, agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), watch: mate.watchStatus(s), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list() }; }]]) {
-    ctx.effect(() => ctx.tools.register({ name: toolName, ...(toolName === 'newmate_state' ? { host: 'independent' } : {}), description: toolName === 'newmate_task' ? 'Persist a task in NewMate and awaken only this DSH conversation. No deletion permission.' : 'Read NewMate persistent tasks, companion state and the live agent-loop status of the current or last run (phase, model turn, tool calls, current tool, recent tool events).',
-      parameters: { type: 'object', properties: toolName === 'newmate_task' ? { prompt: { type: 'string', maxLength: 16000 } } : {}, required: toolName === 'newmate_task' ? ['prompt'] : [], additionalProperties: false },
+    ctx.effect(() => ctx.tools.register({ name: toolName, ...(toolName === 'newmate_state' ? { host: 'independent' } : {}), description: toolName === 'newmate_task' ? NEWMATE_WAKE_TASK_DESCRIPTION : 'Read-only diagnostics for NewMate persistent tasks, companion state and the live agent-loop status of the current or last run. This does not send a message to NewMate.',
+      parameters: { type: 'object', properties: toolName === 'newmate_task' ? { prompt: { type: 'string', maxLength: 16000, description: 'Full follow-up or work item to deliver back to the originating DSH conversation. Write it as a self-contained user-role message; the target conversation is chosen by host identity, never by this argument.' } } : {}, required: toolName === 'newmate_task' ? ['prompt'] : [], additionalProperties: false },
       output: { schema: { type: 'object' }, render: (_, v) => [{ type: 'text', text: JSON.stringify(v) }] }, execute: action,
     }), `newmate-tool-${toolName}`);
   }
@@ -416,6 +416,7 @@ export function apply(ctx, config) {
           case 'reveal-file':body=await revealReferencedFile({messages:mate.state().messages,id:input.id,target:input.path,controller:ctx.get?.('sessionController'),signal:new AbortController().signal});break;
           case 'claim-notification':body=claimDesktopPetNotice(input.id);break;
           case 'retry':body=mate.retry(input.id);break;
+          case 'interrupt':body=mate.interrupt(input.id);break;
           case 'chat':body=mate.chat(input.text,undefined,input.threadId,input.attachments);break;
           case 'wechat-connect':body=await wechat.connect();break;
           case 'wechat-logout':wechat.logout();body=wechat.status();break;

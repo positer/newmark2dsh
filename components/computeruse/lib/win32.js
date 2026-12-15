@@ -3049,6 +3049,7 @@ function realClickScript(x, y, button, expect) {
     '$ErrorActionPreference = "Stop"',
     ...foregroundGuardLines(expect),
     `if (-not [NewmarkCuNative]::MoveCursorSmooth(${x}, ${y})) { ${psError('cursor_move_failed', 'Smooth physical cursor movement failed for the requested screen coordinate.')} }`,
+    ...foregroundGuardLines(expect),
     'if ([NewmarkCuNative]::GetForegroundWindow() -eq [IntPtr]::Zero) { ' + psError('foreground_unavailable', 'The foreground window disappeared before the click was delivered.') + ' }',
     `[NewmarkCuNative]::mouse_event(${down},0,0,0,[System.UIntPtr]::Zero)`,
     'Start-Sleep -Milliseconds 40',
@@ -3886,7 +3887,7 @@ async function sendHiddenRequest(route, op, fields, options) {
   let relay;
   try {
     const timeoutMs = clampNumber(options.timeoutMs, 1000, 300000, 60000);
-    if (['capture','enumerate','click','type','scroll','key'].includes(op)) {
+    if (['capture','capture_desktop','enumerate','click','type','scroll','key'].includes(op)) {
       relay = await mod.hiddenAgentRequest(route.pipe, { ...request, token: route.token }, { timeoutMs });
       if (relay.ok && relay.value?.id !== request.id) {
         return { ok: false, error_code: 'hidden_reply_mismatch', error: 'Unexpected observation reply ID.' };
@@ -4075,6 +4076,59 @@ function hiddenPosted(posted) {
     action_completed: false,
     delivery_semantics: 'queued-to-target-thread-message-queue-by-the-agent',
     agent_posted: record,
+  };
+}
+
+/**
+ * Internal whole-screen read on the caller's own hidden desktop. Used only for the automatic
+ * BEFORE/AFTER context of a delivered virtual app_* input; it is not a model-visible action and
+ * never falls back to the interactive screen. A missing hidden route is refused.
+ */
+export async function captureHiddenFullScreen(options = {}) {
+  const route = hiddenRouteActive({ ...options, mouseMode: 'virtual' });
+  if (!route) {
+    return failure('capture_hidden_screen', 'hidden_takeover_required', 'A whole-screen context capture requires this owner\'s running hidden desktop.', { fallback_to_real_delivery: false });
+  }
+  const outPath = hiddenCapturePath(options.ownerId);
+  const startedAt = Date.now();
+  const shot = await hiddenAgentAnswer(route, 'capture_desktop', { path: outPath }, { timeoutMs: options.timeoutMs });
+  if (shot.ok !== true) {
+    return failure('capture_hidden_screen', shot.error_code || 'hidden_capture_failed', shot.error || 'The hidden-desktop agent could not copy its screen.', {
+      desktop_name: route.desktopName, ...(shot.value ? { agent_reported: shot.value } : {}),
+    });
+  }
+  const width = Number(shot.value.width) || 0;
+  const height = Number(shot.value.height) || 0;
+  const rawBytes = Number(shot.value.bytes) || 0;
+  if (!width || !height || !rawBytes || !fs.existsSync(outPath)) {
+    return failure('capture_hidden_screen', 'capture_failed', 'The hidden-desktop agent returned no usable screen bitmap.', { desktop_name: route.desktopName, agent_reported: shot.value });
+  }
+  let imagePath = outPath;
+  let imageMime = 'image/bmp';
+  let imageBytes = rawBytes;
+  let convertedInfo = null;
+  try {
+    const converted = convertCaptureFile({ sourcePath: outPath, targetPath: capturePath(options.ownerId, 'context') });
+    if (converted.ok === true) {
+      imagePath = converted.path; imageMime = 'image/png'; imageBytes = converted.bytes; convertedInfo = converted;
+    }
+  } catch { /* the vision layer reads the raw BMP as a fallback */ }
+  const agentRoute = Number(shot.value.route) || 0;
+  const captureMethod = agentRoute === 4 ? 'BitBlt(hidden-agent screen-dc, virtual-screen)'
+    : 'PrintWindow composite of visible hidden-desktop windows onto full-screen canvas';
+  return {
+    ok: true, action: 'capture_hidden_screen', mouse_mode: 'virtual',
+    image_path: imagePath, image_mime: imageMime, width, height, image_width: width, image_height: height, image_bytes: imageBytes,
+    capture_scope: 'virtual-screen', target_scope: 'screen',
+    capture_method: captureMethod, desktop_name: route.desktopName,
+    capture: {
+      image_path: imagePath, image_mime: imageMime, width, height, image_bytes: imageBytes,
+      capture_method: captureMethod, target_scope: 'screen', capture_scope: 'virtual-screen',
+      lane: 'hidden-agent', raw_bmp_path: outPath, raw_bytes: rawBytes,
+      agent_route: agentRoute, composed_windows: Number(shot.value.captured_windows) || 0, converted_to_png: Boolean(convertedInfo),
+      ...(convertedInfo?.sha256 ? { sha256: convertedInfo.sha256 } : {}),
+    },
+    agent_reported: shot.value, telemetry: { lane: 'hidden-agent', capture_ms: Date.now() - startedAt },
   };
 }
 
@@ -5423,10 +5477,26 @@ async function takeoverStartArmed(action, ownerId, requested, desktopRequest, op
   // The takeover is only real once the screen itself carries the effect.
   await startTakeoverOverlay(ownerId, {...options,mouseMode:requested});
   const overlaySnapshot = overlayState({mouseMode:requested});
+  // Only return windows belonging to this launch. A successful process start
+  // does not guarantee that it already owns a window.
+  let launchInfo = {};
+  if (armed?.launched?.pid && armed.route) {
+    const deadline = Date.now() + 1200;
+    let windows = [];
+    do {
+      const listed = await hiddenEnumerate(armed.route, {timeoutMs:1200}).catch(()=>null);
+      if (!listed?.ok) break;
+      windows = listed.applications.filter(w=>w.process_id===armed.launched.pid && w.visible && !w.minimized && w.client_rect.width && w.client_rect.height);
+      if (windows.length || Date.now() >= deadline) break;
+      await sleep(80);
+    } while (!armed.route.closed);
+    launchInfo = { window_ready: windows.length > 0, launch_windows: windows.slice(0,8).map(({handle,title,client_rect})=>({handle,title,client_rect})) };
+  }
   return {
     ok: true,
     action,
     takeover: true,
+    ...launchInfo,
     mouse_mode: requested,
     delivery: armed ? 'hidden-desktop-agent' : (requested === 'virtual' ? 'posted-window-messages' : 'physical-desktop'),
     lease: {

@@ -16,6 +16,7 @@ let record = null;
 let generation = 0;
 let starting = null;
 let lastError = '';
+let lastModeSyncError = '';
 const users = new Map();
 let shellExe = '';
 let readerUntil = 0;
@@ -46,7 +47,37 @@ let openChat = {id:''};
 const notices = [];
 export const petPresentation = ({companion=false,cu=false}={}) => ({visible:companion||cu,companion,cu,outline:cu});
 function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,locale:petLocale,cuMode,spacePreview,expression:petExpression};}
-function syncMode() {if(record)fs.writeFileSync(path.join(record.directory,'mode.json'),JSON.stringify(mode()));}
+/**
+ * Publish mode.json without losing an input receipt to a transient Windows sharing violation.
+ * The pet reads this file while Node writes it; replacing through a private temp file keeps
+ * readers from seeing a partial JSON document, and a short bounded retry rides out an active
+ * read (EBUSY/EACCES/EPERM). This is telemetry for the indicator only, never input delivery:
+ * a persistent failure is retained for diagnostics and must not throw out of a CU action.
+ */
+export function writeDesktopPetMode(file, value) {
+  const data = JSON.stringify(value);
+  const temporary = file + '.tmp-' + process.pid + '-' + crypto.randomBytes(3).toString('hex');
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      fs.writeFileSync(temporary, data);
+      fs.renameSync(temporary, file);
+      lastModeSyncError = '';
+      return true;
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch {}
+      if (!['EBUSY', 'EPERM', 'EACCES', 'ENOENT'].includes(error?.code)) {
+        lastModeSyncError = String(error?.code || error?.message || error);
+        return false;
+      }
+    }
+    Atomics.wait(pause, 0, 0, 10);
+  }
+  // Bounded compatibility fallback for a reader that never releases the target.
+  try { fs.writeFileSync(file, data); lastModeSyncError = ''; return true; }
+  catch (error) { lastModeSyncError = String(error?.code || error?.message || error); return false; }
+}
+function syncMode() { if (record) writeDesktopPetMode(path.join(record.directory, 'mode.json'), mode()); }
 export function updateDesktopPetFocus(until) {readerUntil=Number.isFinite(until)?until:0;syncMode();}
 export function companionPetEvents() {
   if(record)try {const value=JSON.parse(fs.readFileSync(path.join(record.directory,'open-chat.json'),'utf8'));if(value.id)openChat=value;}catch{}
@@ -112,7 +143,7 @@ export function desktopPetState() {
     catch { if(record.lastWindow&&Date.now()-Date.parse(record.lastWindow.utc)<1000)window=record.lastWindow; }
   }
   const alive = !!record && record.child.exitCode === null && record.child.signalCode === null;
-  return { kind: 'virtual-desktop-pet', running: alive && !!window, starting: !!starting, pid: alive ? record.child.pid : null, window,statusAgeMs:window?Math.max(0,Date.now()-Date.parse(window.utc)):null, error: lastError || null };
+  return { kind: 'virtual-desktop-pet', running: alive && !!window, starting: !!starting, pid: alive ? record.child.pid : null, window,statusAgeMs:window?Math.max(0,Date.now()-Date.parse(window.utc)):null, error: lastError || null, mode_sync_error: lastModeSyncError || null };
 }
 
 export function desktopPetContract() {

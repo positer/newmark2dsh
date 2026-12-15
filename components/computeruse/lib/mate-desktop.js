@@ -1,4 +1,4 @@
-import { afterParameter, executeWithObservation, refused, virtualActions } from './desktop-actions.js';
+import { clicksParameter, afterParameter, executeWithObservation, refused, virtualActions } from './desktop-actions.js';
 
 const transfers = ['process_push', 'process_pull'];
 
@@ -25,6 +25,7 @@ export function mateDesktopTool(tool, platform, shared) {
       for (const key of ['input_channel','observation_channel','cross_check','activate_for_observation']) delete properties[key];
     }
     if (platform === 'win32') {
+      properties.clicks = clicksParameter;
       properties.observation_channel = {type:'string',enum:['visual','both'],description:'Real window reads: visual skips UI Automation. both reads pixels and controls concurrently.'};
     }
     if (platform !== 'win32') {
@@ -42,7 +43,11 @@ export function mateDesktopTool(tool, platform, shared) {
         + (mac ? 'Bind a fresh mac:window:pid window_handle. Space shares physical input. Release before switching modes. Use observe for screen pixels and front-window AX. '
           : 'Optional launch on virtual start. process_push exports a window, process_pull imports one. Use the presentation handle. ')
         + (platform === 'linux' ? 'X11 only. Use client pixels for app input. ' : '')
-        + 'Virtual actions: ' + virtual.join(', ') + '. Use app_list then app_observe. Independent read calls may share a turn. Prefer observe_after:true on app input with window_handle. Windows image_client_rect maps bitmap pixels to normalized client coordinates. Verify the result before continuing. Never switch desktop on failure.',
+        + (platform === 'win32' ? 'For a known click sequence in one stable window send ONE app_click with clicks:[{x,y,button},...] (up to 12), omitting top-level x/y/button; do not spend one model turn per click. ' : '')
+        + 'Each delivered input automatically returns independent full-screen BEFORE and AFTER captures together with that same tool result, captions and dispatch timestamps; use them as visual feedback. observe_after:true is optional and adds a separate requested window image. '
+        + 'Do NOT spend a turn on a baseline app_observe before a known click sequence: the first BEFORE capture is the baseline. When the lease state and target are already known (for example a fresh real takeover with a stable window_handle), you may emit takeover_start, the ONE batched app_click, and takeover_stop together in the SAME assistant turn; they execute serially in order and all captures return together in the next tool result. For a virtual launch, start + app_list first, then the batched click and stop.'
+        + 'Virtual actions: ' + virtual.join(', ') + '. Use app_list then app_observe as needed. Independent read calls may share a turn. Windows image_client_rect maps bitmap pixels to normalized client coordinates. '
+        + 'When takeover_stop returns ok, do not call mode_report or other tools merely to reconfirm: reply with the result. Verify observed state before further input and never replay a delivered operation. Never switch desktop on failure.',
     parameters: { ...tool.parameters, properties, required: [...(tool.parameters.required || []), 'mouse_mode'] },
     async execute(args, execution) {
       const { action, mouse_mode: mode, desktop, launch } = args;
@@ -52,6 +57,7 @@ export function mateDesktopTool(tool, platform, shared) {
         : !properties.action.enum.includes(action) || !properties.mouse_mode.enum.includes(mode)
           || (mode === 'virtual' && !virtual.includes(action))
           || (mode === 'real' && transfers.includes(action)));
+      if (args.clicks !== undefined && platform !== 'win32') return refused('unsupported_clicks','Click lists require Windows.');
       if (invalid || (start ? desktop !== desktopName || (mac && launch != null) : desktop != null || launch != null)) {
         return refused('newmate_desktop_mode_invalid', 'Choose real or virtual explicitly. Start virtual with desktop=' + desktopName + '.');
       }

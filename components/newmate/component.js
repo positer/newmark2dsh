@@ -1,3 +1,4 @@
+import { memoryDelta } from './lib/memory-delta.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +29,7 @@ import { configuredPretokenChecks, readPretokenPlan, createStartupCheckFamily, c
 import { companionHintsForTime } from './lib/companion-hints.js';
 import { pickLocaleText, resolveLocale } from '../../lib/locale.js';
 import { CLAWBOT_FILE, CLAWBOT_TEXT, COMMUNICATION_FAMILY } from './lib/communication-tools.js';
-import { createMessageSourceRegistry, renderSourceLine, SOURCE_CHAT_INPUT, SOURCE_PROACTIVE_SELF_ACTIVATION, SOURCE_WECHAT_CLAWBOT } from './lib/message-source.js';
+import { createMessageSourceRegistry, renderSourceLine, routingHint, replyAddress, SOURCE_CHAT_INPUT, SOURCE_DSH_CONVERSATION, SOURCE_PROACTIVE_SELF_ACTIVATION, SOURCE_WECHAT_CLAWBOT } from './lib/message-source.js';
 import { AUTO_SWEEP_COOLDOWN_MS, MEMORY_SWEEP_TIMEOUT_MS, MEMORY_SWEEP_MAX_STEPS, MEMORY_SWEEP_TOOLS, MEMORY_SWEEP_OUTPUT_SCHEMA, activeEpochMessages, contextHistorySize, extractContextAnchors, formatLoopMessagesForSweep, formatSweepTranscript, buildMemorySweepPrompt } from './lib/memory-sweep.js';
 
 export const UNIFIED_THREAD_ID = 'default';
@@ -392,7 +393,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   let running = false, stopped = false, todoDelivering=false, active,activeAutomatic=false,activeTask=null,guide=null,manualRestart=false,userPreempted=false;
   let pendingStartupChecks = null;
   const startupLifetime = new AbortController();
-  let refreshPromise = null;
+  let refreshPromise = null, refreshAbort = null, refreshOwner = null;
+  let recentSweep = null, foregroundBaseline = null;
   let lastLoopBudget = null, backgroundSweep = null;
   function companionHints(overrideLocale) {
     return companionHintsForTime(now(), overrideLocale ?? getLocale());
@@ -560,7 +562,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     store.change(s => {
       if (s.tasks.some(t => t.id === id)) return;
       if (s.tasks.filter(t => ['pending','running'].includes(t.status)).length >= 100 || s.tasks.length >= 2000) throw Error(tr('持久任务队列已达到容量上限', 'Persistent task queue capacity reached'));
-      s.tasks.push({ id, prompt, destination, threadId:targetThread, status: 'pending', created: now(), ...options?.kind ? { kind: options.kind } : {}, ...Array.isArray(options?.attachments) && options.attachments.length ? { attachments: options.attachments } : {} });
+      const provenance = options?.source
+        ? messageSources.normalize(options.source, options?.sourceMeta ? { meta: options.sourceMeta } : {})
+        : {};
+      s.tasks.push({ id, prompt, destination, threadId:targetThread, status: 'pending', created: now(), ...options?.kind ? { kind: options.kind } : {}, ...provenance, ...(options?.origin ? { origin: options.origin } : {}), ...Array.isArray(options?.attachments) && options.attachments.length ? { attachments: options.attachments } : {} });
     });
     return { ok: true, id };
   };
@@ -686,7 +691,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     }
   }
   function deliverDueSelfActivation() {
-    const state = store.read();
+    const state = store.peek();
     const sa = state.scheduledSelfActivation;
     if (!sa || sa.status !== 'pending' || Number(sa.activateAt) > now()) return null;
     if (state.tasks.some((t) => t.kind === 'chat' && ['pending', 'running'].includes(t.status))) return null;
@@ -724,12 +729,13 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     if (running || stopped || todoDelivering) return;
     // The due-check no longer short-circuits on the companion switch: deliverDueTodo records WHY it
     // cannot deliver (companion_off included), and a reason nobody ever computes is not a reason.
-    const todoState=store.read();if(todoState.todos.some(t=>t.status==='pending'&&t.activateAt<=now())){todoDelivering=true;try{await deliverDueTodo();}finally{todoDelivering=false;}if(stopped)return;}
+    // Read-only scheduler probes. Only the task crossing the async boundary needs a copy.
+    const todoState=store.peek();if(todoState.todos.some(t=>t.status==='pending'&&t.activateAt<=now())){todoDelivering=true;try{await deliverDueTodo();}finally{todoDelivering=false;}if(stopped)return;}
     /**
      * A sentence that was already written goes out before anything new is decided - but only when
      * nothing is queued: a prepared message must never delay work the user already asked for.
      */
-    if(!store.read().tasks.some(t=>t.status==='pending'))await deliverPrepared();
+    if(!store.peek().tasks.some(t=>t.status==='pending'))await deliverPrepared();
     if(contextBudgetStatus(todoState).nearLimit)await maybeAutoRefreshContext();
     deliverDueSelfActivation();
     if(now()-lastProbeAt>=MINUTE){lastProbeAt=now();probeInitiative();probeForcedInitiative();}
@@ -742,7 +748,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      * it. A DSH fact (someone paused that conversation's goal) must not decide whether NewMate can
      * run the turn the user scheduled.
      */
-    const pending = store.read().tasks.filter(t => t.status === 'pending');
+    const pending = store.peek().tasks.filter(t => t.status === 'pending');
     const candidates = [...pending.filter(t => t.kind === 'chat'), ...pending.filter(t => t.kind !== 'chat')]
       .filter(t => t.kind !== 'todo_activation' || deliveryReady());
     let task = null;
@@ -751,7 +757,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         store.change(s => { Object.assign(s.tasks.find(t => t.id === candidate.id), { deferred: 'target_paused' }); });
         continue;
       }
-      task = candidate;
+      task = structuredClone(candidate);
       break;
     }
     if (!task) return;
@@ -803,15 +809,20 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         active.signal.throwIfAborted();
         const currentForRun = store.read();
         const recent = activeEpochMessages(currentForRun);
-        const history = automatic?recent.slice(-6).map(({role,text,at,proactive,source})=>({role,text:text.slice(0,500),at,proactive,...(source?{source}:{})})) : recent.slice(-16);
+        // Only a committed sweep starts a new conversational epoch.
+        const history = recent.filter(m => !(m.role === 'user' && m.steerTaskId === task.id && m.text === task.prompt))
+          .map(({ role, text, at, proactive, source, sourceMeta }) => ({
+            role, text, at, proactive, source, ...replyAddress({ id: source, meta: sourceMeta }),
+          }));
         const allowDesktop = !task.localText && (task.kind === 'chat' || delegated);
         const catalog = await runCatalog({ automatic, origin: task.origin, allowDesktop });
         desktopTool = catalog.desktopTools?.computer_use;
-        const cuaReady = allowDesktop && officialCua && hasOfficialCu()
-          ? await officialCua.prepare()
-          : null;
+        // The bridge shares one in-flight agent creation. Wait for both complete definitions.
+        const [cuaReady, web] = await Promise.all([
+          allowDesktop && officialCua && hasOfficialCu() ? officialCua.prepare() : null,
+          allowDesktop && officialCua?.prepareWeb ? officialCua.prepareWeb() : {},
+        ]);
         if (officialCua?.prepareWeb) {
-          const web = allowDesktop ? await officialCua.prepareWeb() : {};
           catalog.names = catalog.names.filter(name => !Object.hasOwn(NATIVE_WEB_ALIASES, name) || Object.hasOwn(web, name));
           Object.assign(catalog.privateTools, web);
         }
@@ -822,6 +833,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         if (cuaReady) runAllowNames.push(cuaReady.toolName);
         const runCatalogView = { ...catalog, names: runAllowNames, privateTools: runPrivateTools };
         const memory = nativeMemory(runCatalogView);
+        const carry = !automatic && recentSweep?.epoch === currentForRun.contextEpoch.id && recentSweep.key === memory.key
+          ? recentSweep : null;
         const withOfficialGuidance = (prefix) => (cuaReady?.guidance
           ? `${prefix}\n\n## 官方 DSH Computer Use API 参考（仅用户明确要求操作实体桌面时使用）\n${cuaReady.guidance}`
           : prefix);
@@ -833,13 +846,12 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
          * while using the run time for "现在" — not the page-refresh time, and not UTC.
          */
         const userMessageAt = (() => {
-          const list = currentForRun.messages.filter((m) => m.role === 'user');
-          return list.length ? list[list.length - 1].at : 0;
+          return currentForRun.messages.findLast(m => m.role === 'user')?.at ?? 0;
         })();
         const timeLine = '当前时间：' + localStamp(now()) + '（本机时区 ' + Intl.DateTimeFormat().resolvedOptions().timeZone + '）；最后一条用户消息发送于：' + (userMessageAt ? localStamp(userMessageAt) : '（本对话还没有用户消息）') + '。两者都是本机时间并带偏移，提到\"现在\"用前者、提到\"你发消息时\"用后者，不要换算成 UTC 或别的时区。\n';
         const taskSource = messageSources.resolveTask(task);
         const extraSources = Array.isArray(task.sources) ? task.sources.filter((id) => id !== taskSource?.id).map((id) => messageSources.resolve(id)).filter(Boolean) : [];
-        const sourceLine = renderSourceLine(taskSource, { extraSources });
+        const sourceLine = renderSourceLine(taskSource, { extraSources }) + routingHint(taskSource);
         const checksBlock = renderStartupChecksForPrompt(currentForRun.startupChecks, { localStamp });
         /**
          * HOST REACH: when this run borrowed NewMate's native scope (`catalog.hostReach`), its shell
@@ -858,19 +870,76 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           ? await retrieveLongTermMemory(tools, task, active.signal, { epoch: currentForRun.contextEpoch, shortMemory: memory.shortMemory, agent: catalog.reach })
           : '';
         if (shouldRecall) active.signal.throwIfAborted();
-        const buildContextNearLimitHandler = () => async ({ context: loopContext, signal: loopSignal, trigger }) => {
-          const loopMessages = formatLoopMessagesForSweep(loopContext?.messages || []);
-          const loopTranscript = formatSweepTranscript(loopMessages);
-          const loopAnchors = extractContextAnchors(loopMessages);
-          const refreshed = await refreshContext({
+        let pendingDelta = carry?.delta ?? null, launched = false, completedSweep = null;
+        // New requests replay one cumulative patch against the original prefix.
+        // A live loop already saw the previous patch, so it only needs the next difference.
+        let baseline = carry?.baseline ?? memory;
+        if (!automatic) foregroundBaseline = { epoch: currentForRun.contextEpoch.id, baseline };
+        let visibleMemory = memory, meteredEpoch = currentForRun.contextEpoch.id;
+        let snapshotLength = 0;
+        const patches = new WeakSet();
+        const pollMemory = () => {
+          const value = pendingDelta;
+          if (value) patches.add(value);
+          pendingDelta = null;
+          return value;
+        };
+        const buildContextNearLimitHandler = () => async ({ context: loopContext, signal: loopSignal, trigger, tokens, windowTokens }) => {
+          const background = windowTokens > 0 && tokens < windowTokens * 0.94 && trigger !== 'model_output_limit';
+          if (background && launched) return { ok: false, pending: true };
+          const messages = loopContext?.messages || [];
+          // The generated first user block embeds the entire timeline. Sweep its real
+          // rows instead of clipping that whole block as one 2,000-character message.
+          const liveRows = formatLoopMessagesForSweep(messages.filter(m => !patches.has(m)));
+          if (liveRows[0]?.role === 'user' && (liveRows[0].text.startsWith('近期对话：')
+              || liveRows[0].text.includes('[上下文接近上限：已完成全量记忆扫掠更新并重新注入新上下文]'))) {
+            liveRows.shift();
+          }
+          const loopAnchors = extractContextAnchors(liveRows);
+          const reuse = completedSweep && completedSweep.epoch.id === store.peek().contextEpoch.id;
+          const work = reuse ? Promise.resolve(completedSweep) : refreshContext({
             reason: trigger || 'loop_context_near_limit',
             source: 'loop',
-            transcript: loopTranscript,
+            liveRows, currentTask: task,
             anchors: loopAnchors,
-            signal: loopSignal,
+            signal: background ? active.signal : loopSignal,
+            owner: task.id,
           });
+          if (background) {
+            launched = true;
+            snapshotLength = messages.length;
+            const ownerSignal = active.signal;
+            work.then(result => {
+              if (!result?.ok || ownerSignal.aborted || stopped) {
+                launched = false;
+                return;
+              }
+              const fresh = nativeMemory(runCatalogView);
+              const delta = memoryDelta(visibleMemory, fresh, result.epoch.sweep);
+              if (store.peek().contextEpoch.id !== result.epoch.id) return;
+              completedSweep = result;
+              pendingDelta = delta;
+              const cumulative = baseline === visibleMemory ? delta : memoryDelta(baseline, fresh, result.epoch.sweep);
+              recentSweep = { epoch: result.epoch.id, key: fresh.key, baseline, delta: cumulative };
+              foregroundBaseline = { epoch: result.epoch.id, baseline };
+              visibleMemory = fresh;
+            }).catch(error => {
+              if (!ownerSignal.aborted && !stopped) failures.record({where:'newmate/background-refresh',code:'refresh_failed',message:String(error.message)});
+            });
+            return { ok: false, pending: true };
+          }
+          const refreshed = await work;
           if (!refreshed?.ok) return { ok: false, error: refreshed?.error || 'refresh_failed' };
+          // A hard switch may join an in-flight sweep. Preserve complete exchanges
+          // since its snapshot, including steering and visual tool results, in order.
+          const tail = launched ? messages.slice(snapshotLength).filter(m => !patches.has(m)) : [];
+          completedSweep = null;
+          pendingDelta = null;
+          launched = false;
+          meteredEpoch = refreshed.epoch.id;
           const freshMemory = nativeMemory(runCatalogView);
+          baseline = visibleMemory = freshMemory;
+          foregroundBaseline = { epoch: meteredEpoch, baseline };
           const latestState = store.read();
           const freshChecks = renderStartupChecksForPrompt(latestState.startupChecks, { localStamp });
           const freshRecalled = freshMemory.longTermMemory.available
@@ -886,7 +955,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
                 type: 'text',
                 text: `${localStamp(now())} [上下文接近上限：已完成全量记忆扫掠更新并重新注入新上下文]\n${sourceLine}${epochBlock(latestState)}${freshChecks}${freshRecalled}请基于重新注入的短期记忆、核心记忆、MemoryLab 检索片段与启动检查结果，继续完成当前任务：\n${task.prompt}`,
               }],
-            }],
+            }, ...tail],
           };
         };
         const onLoopEvent = (event) => {
@@ -907,8 +976,8 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           }
         };
         let outcome;
-        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(memory.prefix),privateTools:runPrivateTools,hostShell:catalog.hostShell,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation,session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:noteContextBudget}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
-          prompt: `${timeLine}${sourceLine}${workspaceLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格、核心记忆、短期记忆与工具组 schema 已在系统前缀提供。\n近期对话：${JSON.stringify(history)}\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${modelSelfActivated?`\n这是上一轮 Agent loop 结束时你自主设定的定时自激活（第 ${task.chainDepth||1}/${MAX_SELF_ACTIVATE_CHAIN} 次自主续期）。没有新的用户输入，请按上述自激活指令执行；是否向用户输出回复与是否再次设定 selfActivate 相互独立，无需打扰用户时可直接返回 {"reply":false}（可同时附带下一次 selfActivate）。`:''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
+        outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(baseline.prefix),pollMemory,onTiming:phase=>live.mark(phase),privateTools:runPrivateTools,hostShell:catalog.hostShell,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation,session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>noteContextBudget(sample,meteredEpoch)}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
+          prompt: `近期对话：${JSON.stringify(history)}\n${timeLine}${sourceLine}${workspaceLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格和记忆已在系统前缀提供。工具按当前定义调用。\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${modelSelfActivated?`\n这是上一轮 Agent loop 结束时你自主设定的定时自激活（第 ${task.chainDepth||1}/${MAX_SELF_ACTIVATE_CHAIN} 次自主续期）。没有新的用户输入，请按上述自激活指令执行；是否向用户输出回复与是否再次设定 selfActivate 相互独立，无需打扰用户时可直接返回 {"reply":false}（可同时附带下一次 selfActivate）。`:''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
           tools: { allow: runAllowNames }, timeout_ms: automatic?45000:600000, max_steps: automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{reply:{type:'boolean'},notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200},selfActivate:{type:'object',properties:{enabled:{type:'boolean'},afterSeconds:{type:'number',minimum:5,maximum:604800},afterMs:{type:'number',minimum:5000,maximum:604800000},afterMinutes:{type:'number',minimum:0.08,maximum:10080},prompt:{type:'string',minLength:1,maxLength:2000}},additionalProperties:false}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
@@ -919,6 +988,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         if (classified.exit !== 0) throw Error(classified.error || tr('Agent API 调用失败', 'Agent API call failed'));
         const envelope = classified.result;
         if (envelope?.ok !== true) throw Error(envelope?.error || tr('Agent API 未完成任务', 'Agent API did not complete the task'));
+        live.usage(envelope?.result?.usage ?? envelope?.usage);
         /**
          * One answer, two renderings. The page renders `text`; the bubble and any external channel
          * (a WeChat clawbot bridge) get `plain`. Both come from the envelope the prompt asks for,
@@ -1128,9 +1198,11 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     return lines.join('\n')+'\n';
   }
   function refreshStatus(){return{...refreshState};}
-  function noteContextBudget(sample) {
+  function noteContextBudget(sample, measuredEpoch) {
     const state = store.peek();
     const epoch = state.contextEpoch.id;
+    // A background commit advances storage before the old model request finishes.
+    if (measuredEpoch !== epoch) return;
     lastLoopBudget = { ...sample, epoch };
     // Save the threshold crossing, not every streamed measurement. A host
     // exit before settlement can then still trigger idle recovery after boot.
@@ -1150,7 +1222,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       code: nearLimit ? 'tokens' : '', tokens: sample?.tokens ?? null,
       modelWindowTokens: sample?.windowTokens ?? null, thresholdTokens: sample?.thresholdTokens ?? null };
   }
-  async function refreshContext({reason='manual_refresh',source='user',transcript=null,anchors=null,signal}={}){
+  async function refreshContext({reason='manual_refresh',source='user',transcript=null,anchors=null,signal,owner=null,liveRows=[],currentTask=null}={}){
     signal = signal ? AbortSignal.any([startupLifetime.signal, signal]) : startupLifetime.signal;
     if(refreshPromise)return refreshPromise;
     if(source==='user'&&running){
@@ -1161,6 +1233,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       }
       if(running)throw Error(tr('当前有回复正在进行，请等待完成后再刷新', 'A reply is currently in progress; wait until it finishes before refreshing'));
     }
+    if (refreshPromise) return refreshPromise;
+    refreshAbort = new AbortController();
+    refreshOwner = owner;
+    signal = AbortSignal.any([signal, refreshAbort.signal]);
     const task=async()=>{
       const startedAt=now();
       refreshState={running:true,source,reason,startedAt,finishedAt:0,lastResult:refreshState.lastResult,lastError:null};
@@ -1169,7 +1245,16 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const snapshot=store.read();
         const epochMsgs=activeEpochMessages(snapshot);
         const computedAnchors=[...new Set([...(Array.isArray(anchors)?anchors:[]),...extractContextAnchors(epochMsgs)])].slice(0,12);
-        const sweepTranscript=typeof transcript==='string'?transcript:formatSweepTranscript(epochMsgs);
+        const rows = [...epochMsgs];
+        if (currentTask && !rows.some(m => m.steerTaskId === currentTask.id && m.text === currentTask.prompt)) {
+          rows.push({ role: 'user', text: currentTask.prompt, source: currentTask.source });
+        }
+        const previous = snapshot.contextEpoch?.sweep;
+        const prior = previous ? '上一窗口交接（参考资料，以后续更正为准）：' + JSON.stringify({
+          summary: previous.summary, openItems: previous.openItems, keyFacts: previous.keyFacts,
+          anchors: previous.anchors, ragHints: previous.ragHints,
+        }) + '\n' : '';
+        const sweepTranscript = prior + (typeof transcript === 'string' ? transcript : formatSweepTranscript([...rows, ...liveRows]));
         const sweepPrompt=buildMemorySweepPrompt({transcript:sweepTranscript,reason,source,localTime:localStamp(now())});
         let sweepOk=false,sweepData=null,sweepError='';
         try{
@@ -1191,7 +1276,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           const env=classified.result;
           if(env?.ok!==true)throw Error(env?.error||tr('全量记忆扫掠未完成', 'Full memory sweep did not complete'));
           const structured=env.result?.structured;
-          if(!structured||typeof structured.summary!=='string'){
+          if(!structured||typeof structured.summary!=='string'||!structured.summary.trim()){
             throw Error(tr('全量记忆扫掠未返回结构化摘要', 'Full memory sweep did not return a structured summary'));
           }
           sweepData=structured;
@@ -1212,14 +1297,20 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         }
         const checksSnapshot=await collectStartupChecks(signal);
         signal.throwIfAborted();
-        const freshMemory=nativeMemory();
+        // Idle sweeps have no live catalog. Rebuild the comparison using only the
+        // last model's schema data, never retain a tool scope or executable handler.
+        const idleBase = source === 'auto' && foregroundBaseline?.epoch === snapshot.contextEpoch.id
+          ? foregroundBaseline.baseline : null;
+        const freshMemory = idleBase ? nativeMemory({
+          schemas: idleBase.tools, names: [...idleBase.tools.map(t => t.name), ...idleBase.toolsMissing],
+        }) : nativeMemory();
         const at=now();
         let epoch=null;
         store.change(s=>{
           const nextId=(Number(s.contextEpoch?.id)||0)+1;
           epoch={
             id:nextId,
-            at,
+            at: startedAt,
             reason,
             source,
             sweep:{
@@ -1242,14 +1333,19 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           s.startupChecks=checksSnapshot;
           s.initiative.autoSweepAt=at;
         });
+        // Publish cache state only after the durable epoch commit. A changed
+        // schema or external edit will fail the exact key check on the next turn.
+        recentSweep = idleBase ? { epoch: epoch.id, key: freshMemory.key, baseline: idleBase,
+          delta: memoryDelta(idleBase, freshMemory, epoch.sweep) } : null;
+        foregroundBaseline = idleBase ? { epoch: epoch.id, baseline: idleBase } : null;
         refreshState={running:false,source,reason,startedAt,finishedAt:at,lastResult:epoch.sweep,lastError:sweepError||null};
         return{ok:true,epoch,startupChecks:checksSnapshot,memoryKey:freshMemory.key};
       }finally{
         if(refreshState.running)refreshState={...refreshState,running:false,finishedAt:now()};
-        refreshPromise=null;
+        refreshPromise=null; refreshAbort=null; refreshOwner=null;
       }
     };
-    refreshPromise=task();
+    refreshPromise=Promise.resolve().then(task);
     return refreshPromise;
   }
   async function maybeAutoRefreshContext(){
@@ -1328,7 +1424,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * reading, busy or away - the same conditions that refused it the first time still refuse it.
    */
   async function deliverPrepared(){
-    const state=store.read(),prepared=state.initiative.prepared;
+    const state=store.peek(),prepared=state.initiative.prepared;
     if(!prepared)return null;
     if(now()>=(prepared.expiresAt||0)){
       store.change(s=>{s.initiative.prepared=null;s.initiative.lastOutcome='prepared_expired';});
@@ -1656,7 +1752,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   /** The runs a conversation digest may be read for: unsolicited threshold or forced check-ins. */
   function tasksBriefable(task){return task?.kind==='self_activation'||task?.kind==='forced_proactive';}
   function briefBlock(task,dsh){
-    const state=store.read(),watch=state.watch||{},settings=state.settings||{},initiative=state.initiative||{},at=now();
+    const state=store.peek(),watch=state.watch||{},settings=state.settings||{},initiative=state.initiative||{},at=now();
     if(!tasksBriefable(task))return '工作区最近变动（稀疏监控的浅层事实，只含文件数量/名称/最新修改时间，不是文件内容）：'+(watch.lastDescription||'（本机尚无对比结果）')+'\n';
     const memory=nativeMemory();
     const expired=memory.shortMemory.filter(row=>row.expired).length;
@@ -1791,6 +1887,19 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     },
     presence(focused,client,sequence,editing=false) {presence(focused,client,sequence);return{ok:true};},
     attention(id,editing,client='legacy',sequence=0){if(typeof editing!=='boolean'||typeof client!=='string'||!client||client.length>100||!Number.isFinite(sequence))throw Error(tr('草稿状态无效', 'Invalid draft state'));const targetId=thread().id;const old=store.peek().attention?.[targetId]?.draftClients?.[client];if(old&&sequence<=old.sequence)return{ok:true};store.change(s=>{s.attention ||= {};const a=s.attention[targetId] ||= {};a.draftClients ||= {};for(const [key,value]of Object.entries(a.draftClients))if(value.until<=now()&&key!==client)delete a.draftClients[key];if(Object.keys(a.draftClients).length>=64&&!a.draftClients[client])throw Error(tr('草稿窗口过多', 'Too many draft clients'));a.draftClients[client]={until:editing?now()+DAY:0,sequence};a.draftUntil=Math.max(0,...Object.values(a.draftClients).map(v=>v.until));});return{ok:true};},
+    interrupt(id) {
+      const match = running && activeTask && (!id || id === activeTask.id);
+      const sweep = refreshAbort && (!id || id === refreshOwner);
+      if (sweep) refreshAbort.abort();
+      if (match) {
+        userPreempted = true;
+        manualRestart = false;
+        if (guide) guide.pending.length = 0;
+        active.abort();
+        settleAsk({ok:false,code:'question_aborted',error:'Interrupted',questionId:null});
+      }
+      return {ok:true, interrupted:Boolean(match || sweep)};
+    },
     interaction(){return{running,taskId:activeTask?.id||null,steering:guide?.pending.length||0};},
     markRead(id,focused=false,client,sequence) {if(focused&&presence(true,client,sequence)===false)return{ok:true};if(store.read().messages.some(m=>m.unread))store.change(s=>{if(focused&&s.messages.some(m=>m.unread&&m.proactive&&!m.forced)){s.initiative.unanswered=0;s.initiative.lastReadAt=now();s.initiative.nextAttemptAt=now()+(PACES[s.settings.pace]||PACES.balanced).gap;}for(const m of s.messages)m.unread=false;});return{ok:true};},
     async message(text,options={}) {
@@ -1825,7 +1934,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         tools: Object.keys(catalog.communication.definitions),
         error: catalog.communication.error,
       } : null;
-      return structuredClone({key:value.key,longTermMemory:value.longTermMemory,shortMemory:value.shortMemory,shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory,tools:value.tools,generalTools,communication,toolsMissing:value.toolsMissing,cacheHits:value.cacheHits()});
+      return structuredClone({key:value.key,longTermMemory:value.longTermMemory,tagDirectory:value.tagDirectory,shortMemory:value.shortMemory,shortMemoryTotal:value.shortMemoryTotal,shortMemoryOmitted:value.shortMemoryOmitted,coreMemory:value.coreMemory,tools:value.tools,generalTools,communication,toolsMissing:value.toolsMissing,cacheHits:value.cacheHits()});
     },
     /**
      * ONE INTERIM SENTENCE, PUBLISHED WHILE THE TURN KEEPS RUNNING.
@@ -1895,17 +2004,25 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       if(!files.length&&!words.trim())throw Error(tr('消息须为 1–16000 字符', 'Message must be 1–16000 characters'));
       if(words.length>16000)throw Error(tr('消息须为 1–16000 字符', 'Message must be 1–16000 characters'));
       const prompt=withAttachments(words,files);
+      const caller=computerUseCaller(execution),origin=caller?.startsWith('dsh-session:')?caller.slice('dsh-session:'.length):undefined;
       const explicitRaw=typeof options==='string'?options:(options?.source??options?.channel);
       const explicitObj=typeof options==='object'&&options?options:{};
+      // A turn carrying the host-verified DSH conversation identity is an inter-conversation
+      // handoff, not a click in NewMate's own page. Explicit internal channel overrides (page
+      // pet, WeChat) still win; external MCP calls without that trusted identity keep the old
+      // default. The model cannot choose this: execution comes from the host tool boundary.
       const resolvedSource=explicitRaw
         ? messageSources.resolve(explicitRaw,{label:explicitObj.sourceLabel??explicitObj.label,meta:explicitObj.sourceMeta??explicitObj.meta,fallback:SOURCE_CHAT_INPUT})
-        : messageSources.resolve(files.some(f=>f.source==='wechat')?SOURCE_WECHAT_CLAWBOT:SOURCE_CHAT_INPUT);
+        : files.some(f=>f.source==='wechat')
+          ? messageSources.resolve(SOURCE_WECHAT_CLAWBOT)
+          : origin
+            ? messageSources.resolve(SOURCE_DSH_CONVERSATION,{meta:{via:'newmate_chat',sessionId:origin}})
+            : messageSources.resolve(SOURCE_CHAT_INPUT);
       const sourceFields=messageSources.normalize(resolvedSource);
       backgroundSweep?.abort();
-      const caller=computerUseCaller(execution),origin=caller?.startsWith('dsh-session:')?caller.slice('dsh-session:'.length):undefined;
       const inputId=randomUUID(),sentAt=now();
       let task,mode='start',abortActive=false,preemptSelfActivation=false,userMessage=null;
-      const steerText=`[消息来源：${resolvedSource.label}（${resolvedSource.id}）]\n${prompt}`;
+      const steerText=routingHint(resolvedSource)+`[消息来源：${resolvedSource.label}（${resolvedSource.id}）]\n${prompt}`;
       if(running&&activeTask?.destination==='newmate'){
         if(activeTask.kind==='model_self_activation'){
           preemptSelfActivation=true;userPreempted=true;abortActive=true;
@@ -1938,7 +2055,9 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
             s.tasks.push({id,prompt,destination:'newmate',threadId:selected.id,status:'pending',created:sentAt,kind:'chat',...sourceFields,...(origin?{origin}:{}),...(files.length?{attachments:files}:{})});
           }
         }else if(mode==='steer'){
-          if(abortActive){const t=s.tasks.find(t=>t.id===task.id);if(t){t.kind='chat';t.prompt=prompt;t.source=sourceFields.source;if(sourceFields.sourceLabel)t.sourceLabel=sourceFields.sourceLabel;else delete t.sourceLabel;if(sourceFields.sourceMeta)t.sourceMeta=sourceFields.sourceMeta;else delete t.sourceMeta;if(origin)t.origin=origin;if(files.length)t.attachments=files;}}
+          const t=s.tasks.find(t=>t.id===task.id);
+          if(abortActive){if(t){t.kind='chat';t.prompt=prompt;t.source=sourceFields.source;if(sourceFields.sourceLabel)t.sourceLabel=sourceFields.sourceLabel;else delete t.sourceLabel;if(sourceFields.sourceMeta)t.sourceMeta=sourceFields.sourceMeta;else delete t.sourceMeta;if(origin)t.origin=origin;if(files.length)t.attachments=files;}}
+          else if(t?.source&&t.source!==sourceFields.source)t.sources=[...new Set([t.source,...(Array.isArray(t.sources)?t.sources:[]),sourceFields.source])];
         }else{
           const pendingTask=s.tasks.find(t=>t.kind==='chat'&&t.status==='pending');
           if(pendingTask){
@@ -1983,7 +2102,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       return readUploadContent({ root, path: target, offset, limit });
     },
     retry(id) { store.change(s => { const t = s.tasks.find(t => t.id === id); if (!t || (t.todoId&&s.todos.find(todo=>todo.id===t.todoId)?.status==='cancelled') || ['measurement','self_activation','forced_proactive','model_self_activation'].includes(t.kind)|| !['failed','interrupted'].includes(t.status)) throw Error(tr('自动任务只读或任务不可重试', 'Automatic tasks are read-only or this task cannot be retried')); t.status = 'pending'; delete t.error;if(t.todoId){const todo=s.todos.find(todo=>todo.id===t.todoId);if(todo){todo.status='activated';delete todo.error;}} }); return { ok: true }; },
-    wake(prompt, execution) { return enqueue(prompt, currentConversation(execution)); },
+    wake(prompt, execution) {
+      const origin=currentConversation(execution);
+      return enqueue(prompt, origin, undefined, undefined, { origin, source: SOURCE_DSH_CONVERSATION, sourceMeta: { via: 'newmate_task', sessionId: origin } });
+    },
     measure(directory, filename) {
       if(!store.read().settings.companion)return;
       if (!filename || path.basename(filename) !== filename) return;

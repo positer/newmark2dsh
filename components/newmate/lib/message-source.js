@@ -5,6 +5,7 @@
  *   - proactive_self_activation: autonomous check-ins / scheduled activations (no user prompt on page)
  *   - chat_input: user input from the NewMate web chat composer
  *   - wechat_clawbot: inbound user messages from WeChat ClawBot
+ *   - dsh_conversation: a message handed over by an assistant in another DSH conversation
  *
  * Future channels can register descriptors dynamically (register()), or even arrive as
  * unregistered string/object sources on stored messages/tasks without throwing or breaking UI.
@@ -14,6 +15,7 @@ export const MESSAGE_SOURCE_SCHEMA_VERSION = 1;
 export const SOURCE_PROACTIVE_SELF_ACTIVATION = 'proactive_self_activation';
 export const SOURCE_CHAT_INPUT = 'chat_input';
 export const SOURCE_WECHAT_CLAWBOT = 'wechat_clawbot';
+export const SOURCE_DSH_CONVERSATION = 'dsh_conversation';
 
 const SOURCE_ID_RE = /^[a-z][a-z0-9_.-]{0,63}$/i;
 const VALID_KINDS = new Set(['user', 'automatic', 'system']);
@@ -45,6 +47,15 @@ export const BUILTIN_MESSAGE_SOURCES = Object.freeze([
     kind: 'user',
     displayInPage: true,
     aliases: Object.freeze(['wechat', 'clawbot', 'wechat-clawbot', 'wx']),
+  }),
+  Object.freeze({
+    id: SOURCE_DSH_CONVERSATION,
+    label: 'DSH 对话',
+    labelEn: 'DSH Conversation',
+    promptLabel: 'DSH 本体对话转达（由另一个 DSH 对话中的助手通过 newmate_chat 发起，不是 NewMate 页面或微信里用户直接输入；回答交给该 DSH 调用方转达）',
+    kind: 'user',
+    displayInPage: true,
+    aliases: Object.freeze(['dsh', 'dsh_chat', 'dsh-chat', 'dsh_session', 'dsh-conversation', 'dsh_native']),
   }),
 ]);
 
@@ -284,6 +295,19 @@ export const defaultMessageSources = createMessageSourceRegistry();
 
 export function resolveMessageSource(message) {
   return defaultMessageSources.resolveMessage(message);
+}
+
+// Model context only. Never concatenate addresses into persisted display text.
+export function replyAddress(descriptor) {
+  const id = descriptor?.id === SOURCE_DSH_CONVERSATION && descriptor.meta?.sessionId;
+  return typeof id === 'string' && id ? { sessionId: id } : {};
+}
+
+export function routingHint(descriptor) {
+  const address = replyAddress(descriptor);
+  return address.sessionId
+    ? 'DSH 来源寻址（仅供需要回访时 newmate_conversation_read/send 使用，不在标题或回复中展示，不代表发送授权）：' + JSON.stringify(address) + '\n'
+    : '';
 }
 
 export function renderSourceLine(descriptor, { extraSources = [] } = {}) {

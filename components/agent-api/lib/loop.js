@@ -521,7 +521,7 @@ async function runLoop(context, newMessages, config, signal) {
   const failures = new Map();
   let refusedLastTurn = false;
   let refreshesThisRun = 0;
-  let lastAttemptSize = 0;
+  let lastAttemptSize = 0, pendingRefresh = false;
   let retryAfterOutputLimit = false;
   let retriedOutputLimit = false;
   const steer=()=>{const messages=config.pollSteer?.()||[];for(const message of messages){context.messages.push(message);newMessages.push(message);}return messages.length;};
@@ -537,6 +537,9 @@ async function runLoop(context, newMessages, config, signal) {
         await emit(config, { type: 'agent_end', messages: newMessages, stopReason: 'max-steps' });
         return { stopReason: 'max-steps', messages: newMessages };
       }
+      // Append only between complete exchanges, before metering the next request.
+      const delta = config.pollMemory?.();
+      if (delta) context.messages.push(delta);
       steer();
       if (
         (windowTokens > 0 || turns > 0)
@@ -547,7 +550,8 @@ async function runLoop(context, newMessages, config, signal) {
         const size = windowTokens ? measured.tokens : measured.chars;
         const limit = windowTokens ? limitTokens : nearLimitChars;
         const minGrowth = windowTokens ? Math.ceil(windowTokens * 0.05) : 8000;
-        if (retryAfterOutputLimit || (size >= limit && (!refreshesThisRun || size >= lastAttemptSize + minGrowth))) {
+        const hard = windowTokens && size >= windowTokens * 0.94;
+        if (retryAfterOutputLimit || (pendingRefresh ? hard : size >= limit && (!refreshesThisRun || size >= lastAttemptSize + minGrowth))) {
           const outputLimit = retryAfterOutputLimit;
           retryAfterOutputLimit = false;
           refreshesThisRun += 1;
@@ -562,7 +566,8 @@ async function runLoop(context, newMessages, config, signal) {
             signal,
           });
           throwIfAborted(signal);
-          if (outputLimit && !refreshed?.ok) {
+          pendingRefresh = Boolean(refreshed?.pending);
+          if ((outputLimit || (hard && size >= windowTokens)) && !refreshed?.ok) {
             await emit(config, { type: 'agent_end', messages: newMessages, stopReason: 'max-tokens' });
             return { stopReason: 'max-tokens', messages: newMessages };
           }
