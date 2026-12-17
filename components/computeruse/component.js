@@ -92,6 +92,7 @@ function toolText(value) {
 const SNAKE_TO_CAMEL = Object.freeze({
   owner_id: 'ownerId',
   mouse_mode: 'mouseMode',
+  background_app: 'backgroundApp',
   app_target: 'appTarget',
   window_handle: 'windowHandle',
   process_id: 'processId',
@@ -447,8 +448,10 @@ export function createComputerUse({ captionDir, root, logger, leaseTtlMs, virtua
               imageDir: captionDir,
               ownerId: caller || String(translated.ownerId || 'dsh'),
               mouseMode: translated.mouseMode,
-              // A private virtual call must stay on its platform’s bound desktop.
-              virtualDesktopOnly: virtualDesktopOnly || (caller === 'newmate' && translated.mouseMode === 'virtual'),
+              // A private virtual call must stay on its platform’s bound desktop. The explicit
+              // non-occupying real-desktop app route uses posted messages on a visible window and
+              // is not a hidden-desktop takeover, so it does not require a bound hidden desktop.
+              virtualDesktopOnly: virtualDesktopOnly || (caller === 'newmate' && translated.mouseMode === 'virtual' && translated.backgroundApp !== true),
             });
             observeLeaseArgs(translated, result);
             return result;

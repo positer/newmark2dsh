@@ -16,6 +16,7 @@
  */
 import { mateDesktopTools } from './lib/mate-desktop.js';
 import { publicDesktopTool } from './lib/public-desktop.js';
+import { createFastComputerUseTool } from './lib/fast-cu.js';
 import { createComputerUse } from './component.js';
 import { schema } from './lib/schema.js';
 import { embedJson } from './lib/embed.js';
@@ -60,16 +61,31 @@ export function apply(ctx, config) {
   const computeruse = createComputerUse({ root, logger: ctx.logger, leaseTtlMs });
   const menuTheme = process.platform === 'win32' ? installMenuThemeBridge(ctx, root) : null;
 
+  const [fullDesktopTool] = computeruse.tools(false);
   const [virtualTool] = computeruse.tools(true);
   ctx.effect(() => {
-    const unregister = ctx.tools.register(publicDesktopTool(virtualTool, ctx));
     const core = ctx.get?.('newmarkComponents');
+    const getModel = () => core?.model?.();
+    const publicFastTool = createFastComputerUseTool({
+      desktopTool: fullDesktopTool,
+      ctx,
+      getModel,
+      defaultMode: 'virtual',
+    });
+    const unregister = ctx.tools.register(publicDesktopTool(publicFastTool, ctx));
     let retired = false;
     const scoped = mateDesktopTools(computeruse.tools(false), virtualTool);
-    const privateTools = Object.fromEntries(scoped.map(tool => [tool.name, {
+    const mateFastTool = createFastComputerUseTool({
+      desktopTool: fullDesktopTool,
+      ctx,
+      getModel,
+      defaultMode: 'virtual',
+    });
+    const privateTools = Object.fromEntries([mateFastTool, ...scoped].map(tool => [tool.name, {
       ...tool,
       async execute(args, execution) {
-        const releasingLease = tool.name === 'computer_use' && args?.action === 'takeover_stop';
+        const releasingLease = (tool.name === 'computer_use' && args?.action === 'takeover_stop')
+          || (tool.name === 'computer_use_fast' && args?.op === 'takeover_stop');
         const value = computerUseOwner(execution) !== 'newmate' || (retired && !releasingLease)
           ? { ok: false, code: 'newmate_desktop_scope_required', action_applied: false,
             error: 'Physical plugin desktop tools require the private NewMate scope.' }

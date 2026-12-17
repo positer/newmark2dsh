@@ -2415,7 +2415,7 @@ function readPageGlobals() {
             .nm-main{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}.nm-header{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 28px;border-bottom:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-heading{min-width:0;display:grid;gap:5px}.nm-heading h2{font-size:16px;margin:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm-subtitle{font-size:12px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nm-header-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}.nm-header-actions>button{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));min-height:34px}.nm-header-actions>button:hover:not(:disabled){color:var(--dsw-alias-label-primary, CanvasText)}.nm-brand{display:flex;align-items:center;gap:12px;min-width:0}.nm-brand-mark{width:34px;height:34px;display:grid;place-items:center;overflow:hidden;border-radius:10px;background:var(--nm-surface);flex-shrink:0}.nm-brand-mark img{width:27px;height:27px;object-fit:contain;transform:scale(1.65);opacity:.9}.nm-page .nm-switch{display:flex;align-items:center;gap:9px;white-space:nowrap;font-size:12px}.nm-switch-track{width:31px;height:18px;border-radius:12px;background:var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));position:relative}.nm-switch-track:after{content:'';position:absolute;width:12px;height:12px;background:white;top:3px;left:3px;border-radius:50%;transition:transform .18s}.nm-switch[aria-checked=true] .nm-switch-track{background:var(--dsw-alias-brand-primary, LinkText)}.nm-switch[aria-checked=true] .nm-switch-track:after{transform:translateX(13px);background:var(--dsw-alias-bg-base, Canvas)}.nm-history-toggle{display:inline-block}.nm-history-view{height:100%;overflow:auto;padding:24px 32px}.nm-history-view .nm-thread-list{max-width:760px;margin:auto;overflow:visible;gap:4px}.nm-history-view .nm-thread-main{min-height:64px;border-bottom:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:0;padding:14px 12px}.nm-history-view .nm-thread-main:hover{border-radius:9px}.nm-history-view .nm-thread-title{font-size:14px}.nm-history-view .nm-header{padding:0 12px 20px;max-width:760px;margin:auto}.nm-history-reading .nm-header{min-width:0}.nm-history-view .nm-search{max-width:760px;display:block;margin:16px auto}.nm-history-reading{min-height:0;min-width:0;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr);height:100%}.nm-feed{overflow:auto;min-height:0;padding:28px 32px;scrollbar-gutter:stable;scroll-padding-block:24px}.nm-feed:empty{padding:0}.nm-message{max-width:760px;margin:0 auto 28px;line-height:1.8;font-size:14px}.nm-message-label{display:flex;gap:9px;align-items:center;font-size:12px;font-weight:600;margin-bottom:8px}.nm-avatar{width:25px;height:25px;display:grid;place-items:center;border-radius:8px;background:var(--dsw-alias-interactive-bg-hover, var(--nm-surface));font-size:12px;overflow:hidden}.nm-message time{font-weight:400;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));font-size:11px}.nm-message-body{white-space:pre-wrap;overflow-wrap:anywhere}.nm-message.user{display:flex;flex-direction:column;align-items:flex-end}.nm-message.user .nm-message-body{max-width:88%;padding:12px 17px;border-radius:14px 14px 4px 14px;background:var(--nm-surface)}.nm-proactive{font-weight:400;color:var(--dsw-alias-brand-primary, LinkText);font-size:11px}.nm-source{font-size:11px;font-weight:500;padding:1px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));background:var(--nm-surface);color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));line-height:1.5}.nm-source[data-source="wechat_clawbot"]{color:var(--dsw-alias-state-success-primary, CanvasText);border-color:color-mix(in srgb,currentColor 32%,transparent);background:color-mix(in srgb,currentColor 10%,transparent)}.nm-welcome{height:100%;min-height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:14px;padding:24px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-welcome-mark{width:56px;height:56px;border-radius:18px;display:grid;place-items:center;font-size:23px;color:var(--dsw-alias-label-primary, CanvasText);background:var(--nm-surface)}.nm-welcome h3{margin:4px 0 0;font-size:21px;font-weight:500;color:var(--dsw-alias-label-primary, CanvasText)}.nm-welcome p{font-size:13px;line-height:1.8;max-width:360px;margin:0;white-space:pre-line}.nm-prompts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px}.nm-prompts button{border-color:var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));font-size:12px;padding:9px 14px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-prompts button:hover{border-color:var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));color:var(--dsw-alias-label-primary, CanvasText)}
             .nm-composer-wrap{position:relative;padding:8px 28px 18px;background:var(--dsw-alias-bg-base, Canvas)}.nm-page .nm-scroll-bottom{position:absolute;left:50%;bottom:calc(100% + 12px);transform:translateX(-50%);z-index:4;display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:999px;background:var(--nm-surface);color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));font-size:12px;line-height:1.2;box-shadow:0 6px 20px #0000003d;backdrop-filter:blur(8px);white-space:nowrap;transition:background .15s,color .15s,border-color .15s,transform .15s}.nm-page .nm-scroll-bottom:hover{background:var(--nm-surface);color:var(--dsw-alias-label-primary, CanvasText);border-color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));transform:translateX(-50%) translateY(-1px)}.nm-page .nm-scroll-bottom svg{flex-shrink:0}.nm-composer{max-width:760px;margin:auto;padding:13px 15px 10px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:16px;background:var(--nm-surface)}.nm-composer textarea{display:block;width:100%;resize:none;caret-color:var(--dsw-alias-label-primary, CanvasText);min-height:54px;max-height:150px;background:transparent;border:0;outline:none;line-height:1.6;padding:0}.nm-composer:focus-within{border-color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas))}.nm-page .nm-composer textarea:focus-visible{outline:none}.nm-composer textarea::placeholder{color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));opacity:1}.nm-composer-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}.nm-composer-hint{margin-left:auto;margin-right:2px;font-size:11px;line-height:1.4;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}.nm-page button.nm-send{background:var(--dsw-alias-button-primary-fill,CanvasText);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas));font-size:12px;padding:7px 16px}.nm-page button.nm-send:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-button-primary-fill,CanvasText));color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas))}.nm-page button.nm-send:active:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-button-primary-fill,CanvasText));color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas));opacity:.88}.nm-page button.nm-send:disabled{background:var(--dsw-alias-button-primary-fill,CanvasText);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-label-primary-inverted,Canvas))}.nm-error{max-width:760px;margin:0 auto 8px;font-size:12px;line-height:1.6;color:var(--dsw-alias-state-error-primary, CanvasText)}.nm-pending{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));max-width:760px;margin:12px auto}.nm-live{font-size:11px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas))}.nm-question{max-width:760px;margin:0 auto 10px;border:1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 20%, transparent));border-radius:12px;padding:14px 16px;background:var(--nm-surface)}.nm-question-text{margin:0 0 10px;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-primary, CanvasText)}.nm-option{display:block;width:100%;text-align:left;margin:0 0 8px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:9px;background:transparent;color:inherit;cursor:pointer;font-size:12px;line-height:1.5}.nm-option:hover{border-color:var(--dsw-alias-brand-primary, LinkText)}.nm-option:disabled{opacity:.55;cursor:default}.nm-option-label{font-weight:600}.nm-option-desc{display:block;margin-top:3px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));font-size:11px}.nm-cu-approval{position:absolute;inset:0;z-index:30;display:grid;place-items:center;padding:20px;background:#0006}.nm-cu-approval .nm-question{width:min(100%,460px);max-height:90%;overflow:auto;margin:0;background:var(--nm-surface)}.nm-question-manual{display:flex;gap:8px;margin-top:4px}.nm-question-manual input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:8px;background:var(--dsw-alias-bg-base, Canvas);color:inherit;font-size:12px}.nm-question-manual button{padding:8px 14px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:8px;background:var(--nm-surface);color:inherit;cursor:pointer;font-size:12px}.nm-live-thought{max-width:760px;margin:0 auto 8px;padding-left:9px;border-left:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));font-size:11px;line-height:1.7;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto}.nm-task-notice{max-width:760px;margin:-12px auto 22px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas));display:flex;align-items:center;gap:8px}.nm-task-notice.current{color:var(--dsw-alias-state-error-primary, CanvasText)}.nm-rename{display:flex;gap:4px;padding:7px}.nm-rename input{width:100%;min-width:0;background:transparent;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:5px;padding:6px}
             @media(max-width:760px){.nm-page{grid-template-columns:minmax(0,1fr)}.nm-history{display:none}.nm-history-open .nm-history{display:flex;position:absolute;left:0;top:72px;bottom:0;width:240px;z-index:5;box-shadow:12px 0 35px #0003}.nm-history-toggle{display:inline-block}.nm-header{padding:14px 16px;gap:8px}.nm-header-actions{gap:2px}.nm-feed{padding:22px 18px}.nm-composer-wrap{padding:8px 16px 14px}.nm-subtitle{font-size:11px}.nm-message.user .nm-message-body{max-width:94%}}@media(prefers-reduced-motion:reduce){.nm-page *{transition:none}}
-            .nm-attachments{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}.nm-attach{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:999px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 6px 6px 0}.nm-attach-size{opacity:.65}.nm-page .nm-attach button{border:0;background:transparent;padding:0 2px;font-size:12px;color:inherit;opacity:.7}.nm-page .nm-attach button:hover{opacity:1}.nm-page .nm-attach-btn{font-size:12px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:9px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));white-space:nowrap}.nm-page .nm-attach-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary, CanvasText)}.nm-load-older{display:flex;justify-content:center;max-width:760px;margin:0 auto 20px}.nm-load-older button{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));padding:6px 14px;border-radius:999px}.nm-epoch-divider{max-width:760px;margin:18px auto 24px;display:flex;align-items:center;gap:12px;font-size:11px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas))}.nm-epoch-divider::before,.nm-epoch-divider::after{content:'';flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-refresh-banner{max-width:760px;margin:12px auto;font-size:12px;color:var(--dsw-alias-brand-primary, LinkText)}`;
+            .nm-attachments{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}.nm-attach{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:999px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 6px 6px 0}.nm-attach-size{opacity:.65}.nm-page .nm-attach button{border:0;background:transparent;padding:0 2px;font-size:12px;color:inherit;opacity:.7}.nm-page .nm-attach button:hover{opacity:1}.nm-composer-tools{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto}.nm-page .nm-attach-btn{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));border-radius:9px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));white-space:nowrap}.nm-page .nm-attach-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary, CanvasText)}.nm-page button.nm-voice-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;margin:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));cursor:pointer;transition:background .14s ease,color .14s ease}.nm-page button.nm-voice-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 8%, transparent));color:var(--dsw-alias-label-primary, CanvasText)}.nm-page button.nm-voice-btn.recording{color:var(--dsw-alias-state-error-primary, rgb(239, 68, 68));background:color-mix(in srgb,currentColor 14%,transparent)}.nm-page button.nm-voice-btn.busy{opacity:.55;cursor:wait}.nm-load-older{display:flex;justify-content:center;max-width:760px;margin:0 auto 20px}.nm-load-older button{font-size:12px;color:var(--dsw-alias-label-secondary, color-mix(in srgb, CanvasText 76%, Canvas));border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent));padding:6px 14px;border-radius:999px}.nm-epoch-divider{max-width:760px;margin:18px auto 24px;display:flex;align-items:center;gap:12px;font-size:11px;color:var(--dsw-alias-label-tertiary, color-mix(in srgb, CanvasText 62%, Canvas))}.nm-epoch-divider::before,.nm-epoch-divider::after{content:'';flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, CanvasText 12%, transparent))}.nm-refresh-banner{max-width:760px;margin:12px auto;font-size:12px;color:var(--dsw-alias-brand-primary, LinkText)}`;
           const NEWMATE_GREETINGS = {
             morning: [
               ['早上好！', 'Good morning!'],
@@ -2466,6 +2466,346 @@ function readPageGlobals() {
             return locale === 'en' ? en : zh;
           }
 
+          function encodePcm16Wav(samples) {
+            const out = new ArrayBuffer(44 + samples.length * 2);
+            const view = new DataView(out);
+            const str = (off, txt) => { for (let i = 0; i < txt.length; i++) view.setUint8(off + i, txt.charCodeAt(i)); };
+            str(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+            str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+            view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+            str(36, 'data'); view.setUint32(40, samples.length * 2, true);
+            for (let i = 0; i < samples.length; i++) {
+              const s = Math.max(-1, Math.min(1, samples[i]));
+              view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+            }
+            return new Uint8Array(out);
+          }
+          function resampleTo16k(input, inputRate) {
+            if (!input || !input.length) return new Float32Array(0);
+            if (inputRate === 16000) return new Float32Array(input);
+            const ratio = inputRate / 16000;
+            const outLen = Math.max(1, Math.floor(input.length / ratio));
+            const out = new Float32Array(outLen);
+            for (let i = 0; i < outLen; i++) {
+              const pos = i * ratio;
+              const idx = Math.floor(pos);
+              const frac = pos - idx;
+              const s0 = input[idx] || 0;
+              const s1 = input[Math.min(idx + 1, input.length - 1)] || s0;
+              out[i] = s0 + (s1 - s0) * frac;
+            }
+            return out;
+          }
+          function mergeFloat32Chunks(chunks, maxSamples) {
+            let total = 0;
+            for (const c of chunks) total += c.length;
+            const capped = Math.min(total, maxSamples);
+            const out = new Float32Array(capped);
+            let off = 0;
+            for (const c of chunks) {
+              if (off >= capped) break;
+              const take = Math.min(c.length, capped - off);
+              out.set(take === c.length ? c : c.subarray(0, take), off);
+              off += take;
+            }
+            return out;
+          }
+          function applyVoiceOverlay(currentText, overlay, spoken, commit) {
+            const prev = String(currentText || '');
+            const textSpoken = String(spoken || '').trim();
+            if (!textSpoken) {
+              if (commit) { overlay.len = 0; overlay.lastText = ''; overlay.start = prev.length; }
+              return prev;
+            }
+            const matchesSpan = overlay.len > 0 && overlay.start >= 0
+              && overlay.start + overlay.len <= prev.length
+              && prev.slice(overlay.start, overlay.start + overlay.len) === overlay.lastText;
+            let anchor, next;
+            if (matchesSpan) {
+              anchor = overlay.start;
+              next = prev.slice(0, overlay.start) + textSpoken + prev.slice(overlay.start + overlay.len);
+            } else {
+              const sep = prev && !/\s$/.test(prev) ? ' ' : '';
+              anchor = prev.length + sep.length;
+              next = prev + sep + textSpoken;
+            }
+            if (commit) {
+              overlay.start = anchor + textSpoken.length;
+              overlay.len = 0;
+              overlay.lastText = '';
+            } else {
+              overlay.start = anchor;
+              overlay.len = textSpoken.length;
+              overlay.lastText = textSpoken;
+            }
+            return next;
+          }
+
+          const globalVoiceController = (() => {
+            const state = {
+              voice: { active: false, phase: 'idle', source: '', rev: -1, sessionId: '', startedAt: 0, error: '' },
+              draft: { text: '', rev: -1, source: '' },
+              pageRecorder: null,
+              draftTimer: null,
+              listeners: new Set(),
+            };
+            const emit = () => {
+              const snap = { voice: { ...state.voice }, draft: { ...state.draft } };
+              for (const fn of state.listeners) { try { fn(snap); } catch {} }
+            };
+            // Voice rolling partials and overlay corrections may settle into the page input
+            // only while voice is recording or finishing its final transcription. With voice
+            // off, late STT results / debug echoes must not re-render and reset an IME composition.
+            const voiceDraftWindowOpen = () => state.voice.active === true || state.voice.phase === 'transcribing';
+            const syncFromServer = (payload) => {
+              if (!payload || typeof payload !== 'object') return;
+              let changed = false;
+              // Apply voice state first: a snapshot may carry the final idle state together
+              // with a late draft; that draft must already be judged against the new state.
+              if (payload.globalVoice && typeof payload.globalVoice === 'object') {
+                const gv = payload.globalVoice;
+                const rev = Number.isFinite(gv.rev) ? Number(gv.rev) : -1;
+                if (rev > state.voice.rev || (rev === state.voice.rev && (gv.phase !== state.voice.phase || gv.active !== state.voice.active))) {
+                  const prevActive = state.voice.active;
+                  state.voice = {
+                    active: gv.active === true,
+                    phase: String(gv.phase || (gv.active ? 'recording' : 'idle')),
+                    source: String(gv.source || ''),
+                    rev,
+                    sessionId: String(gv.sessionId || ''),
+                    startedAt: Number(gv.startedAt) || 0,
+                    error: String(gv.error || ''),
+                  };
+                  if (prevActive && !state.voice.active && state.pageRecorder) {
+                    state.pageRecorder.stop();
+                  }
+                  changed = true;
+                }
+              }
+              if (payload.sharedDraft && typeof payload.sharedDraft === 'object') {
+                const sd = payload.sharedDraft;
+                const rev = Number.isFinite(sd.rev) ? Number(sd.rev) : -1;
+                const source = String(sd.source || '');
+                if (rev > state.draft.rev && (source !== 'voice' || voiceDraftWindowOpen())) {
+                  state.draft = { text: String(sd.text || ''), rev, source };
+                  changed = true;
+                }
+              }
+              if (changed) emit();
+            };
+            const postDraftNow = async (text, source = 'page') => {
+              try {
+                const r = await fetch('/newmark-newmate', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' },
+                  body: JSON.stringify({ action: 'draft', text, source }),
+                });
+                const v = await r.json().catch(() => null);
+                if (r.ok && v?.ok && v.sharedDraft) syncFromServer({ sharedDraft: v.sharedDraft });
+              } catch {}
+            };
+            const reportDraft = (text, { immediate = false } = {}) => {
+              const next = String(text || '');
+              state.draft = { ...state.draft, text: next, source: 'page' };
+              clearTimeout(state.draftTimer);
+              if (immediate) {
+                state.draftTimer = null;
+                postDraftNow(next, 'page');
+              } else {
+                state.draftTimer = setTimeout(() => { state.draftTimer = null; postDraftNow(next, 'page'); }, 130);
+              }
+            };
+            const startPageFallbackRecorder = async (locale, initialStatus) => {
+              const AudioCtx = window.AudioContext || window.webkitAudioContext;
+              if (!navigator.mediaDevices?.getUserMedia || typeof AudioCtx !== 'function') {
+                await fetch('/newmark-newmate', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: JSON.stringify({ action: 'voice', active: false, phase: 'error', error: tr('当前环境不支持实时录音输入', 'Live voice recording is unavailable in this environment', locale) }) }).catch(() => {});
+                return;
+              }
+              let stream = null, audioCtx = null, sourceNode = null, procNode = null, zeroGain = null;
+              let tickTimer = null;
+              const abort = new AbortController();
+              const stopCaptureNodes = () => {
+                clearInterval(tickTimer);
+                try { procNode?.disconnect?.(); } catch {}
+                try { sourceNode?.disconnect?.(); } catch {}
+                try { zeroGain?.disconnect?.(); } catch {}
+                try { stream?.getTracks?.().forEach(t => t.stop()); } catch {}
+                try { if (audioCtx && audioCtx.state !== 'closed') audioCtx.close(); } catch {}
+              };
+              const cleanup = () => {
+                stopCaptureNodes();
+                if (state.pageRecorder?.abort === abort) state.pageRecorder = null;
+              };
+              try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioCtx = new AudioCtx();
+                if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+                const maxSamples = Math.max(16000, Math.floor((Number(initialStatus?.maxDurationSeconds) || 120) * 16000));
+                let segmentChunks = [], segmentSamples = 0, lastSentSamples = 0;
+                let lastSpeechAt = Date.now(), lastReqStartedAt = 0, segmentHasSpeech = false;
+                let inFlightPromise = null, seq = 0, lastAppliedSeq = 0, stopping = false;
+                const overlay = { start: state.draft.text.length, len: 0, lastText: '' };
+
+                const runTranscribe = (snapChunks, { commit }) => {
+                  const thisSeq = ++seq;
+                  lastReqStartedAt = Date.now();
+                  const samples = mergeFloat32Chunks(snapChunks, maxSamples);
+                  if (samples.length < 1600) return Promise.resolve();
+                  const wav = encodePcm16Wav(samples);
+                  const promise = (async () => {
+                    try {
+                      const trRes = await fetch('/newmark-newmate/stt/transcribe', {
+                        method: 'POST',
+                        headers: { 'content-type': 'audio/wav', 'x-newmark-newmate': '1' },
+                        body: wav,
+                        signal: abort.signal,
+                      });
+                      const trBody = await trRes.json().catch(() => ({}));
+                      if (abort.signal.aborted) return;
+                      if (!trRes.ok || !trBody.ok) {
+                        if (commit) {
+                          state.voice = { ...state.voice, error: trBody.error || tr('语音转写失败', 'Speech transcription failed', locale) };
+                          emit();
+                        }
+                        return;
+                      }
+                      if (thisSeq < lastAppliedSeq) return;
+                      lastAppliedSeq = thisSeq;
+                      if (!(state.voice.active === true || state.voice.phase === 'transcribing')) return;
+                      const spoken = String(trBody.text || '').trim();
+                      const next = applyVoiceOverlay(state.draft.text, overlay, spoken, commit);
+                      if (next !== state.draft.text) {
+                        state.draft = { text: next, rev: state.draft.rev + 1, source: 'voice' };
+                        emit();
+                        await postDraftNow(next, 'voice');
+                      }
+                    } catch (err) {
+                      if (!abort.signal.aborted && commit) {
+                        state.voice = { ...state.voice, error: err?.message || String(err) };
+                        emit();
+                      }
+                    } finally {
+                      if (inFlightPromise === promise) inFlightPromise = null;
+                    }
+                  })();
+                  inFlightPromise = promise;
+                  return promise;
+                };
+
+                sourceNode = audioCtx.createMediaStreamSource(stream);
+                procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+                zeroGain = audioCtx.createGain();
+                zeroGain.gain.value = 0;
+                procNode.onaudioprocess = ev => {
+                  if (stopping || abort.signal.aborted) return;
+                  const ch = ev.inputBuffer.getChannelData(0);
+                  const down = resampleTo16k(ch, audioCtx.sampleRate || 48000);
+                  if (!down.length) return;
+                  let sumSq = 0;
+                  for (let i = 0; i < down.length; i++) sumSq += down[i] * down[i];
+                  if (Math.sqrt(sumSq / down.length) > 0.012) {
+                    segmentHasSpeech = true;
+                    lastSpeechAt = Date.now();
+                  }
+                  segmentChunks.push(down);
+                  segmentSamples += down.length;
+                };
+                sourceNode.connect(procNode);
+                procNode.connect(zeroGain);
+                zeroGain.connect(audioCtx.destination);
+
+                tickTimer = setInterval(() => {
+                  if (stopping || abort.signal.aborted || inFlightPromise || !segmentHasSpeech) return;
+                  if (!(state.voice.active === true || state.voice.phase === 'transcribing')) return;
+                  const now = Date.now();
+                  if (now - lastSpeechAt >= 850 || segmentSamples >= 16000 * 15) {
+                    const snap = segmentChunks;
+                    segmentChunks = []; segmentSamples = 0; lastSentSamples = 0; segmentHasSpeech = false;
+                    runTranscribe(snap, { commit: true });
+                  } else if (segmentSamples - lastSentSamples >= 8000 && now - lastReqStartedAt >= 850) {
+                    const snap = segmentChunks.slice();
+                    lastSentSamples = segmentSamples;
+                    runTranscribe(snap, { commit: false });
+                  }
+                }, 180);
+
+                let finishResolve;
+                const finished = new Promise(resolve => { finishResolve = resolve; });
+                state.pageRecorder = {
+                  abort,
+                  stop: () => { if (stopping) return; stopping = true; stopCaptureNodes(); finishResolve?.(); },
+                  cancel: () => { stopping = true; abort.abort(); cleanup(); finishResolve?.(); },
+                };
+                if (!state.voice.active) { state.pageRecorder.stop(); }
+                await finished;
+                if (abort.signal.aborted) return;
+                if (inFlightPromise) {
+                  state.voice = { ...state.voice, phase: 'transcribing' };
+                  emit();
+                  await inFlightPromise;
+                }
+                if (abort.signal.aborted) return;
+                if ((segmentHasSpeech && segmentSamples >= 1600) || (overlay.len > 0 && segmentSamples > lastSentSamples && segmentSamples >= 1600)) {
+                  state.voice = { ...state.voice, phase: 'transcribing' };
+                  emit();
+                  const tailSnap = segmentChunks;
+                  segmentChunks = []; segmentSamples = 0; lastSentSamples = 0; segmentHasSpeech = false;
+                  await runTranscribe(tailSnap, { commit: true });
+                }
+              } catch (err) {
+                if (!abort.signal.aborted) {
+                  await fetch('/newmark-newmate', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: JSON.stringify({ action: 'voice', active: false, phase: 'error', error: err?.message || String(err) }) }).catch(() => {});
+                }
+              } finally {
+                cleanup();
+                if (!abort.signal.aborted) {
+                  const r = await fetch('/newmark-newmate', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: JSON.stringify({ action: 'voice', active: false, phase: 'idle' }) }).catch(() => null);
+                  const v = r ? await r.json().catch(() => null) : null;
+                  if (v) syncFromServer(v);
+                }
+              }
+            };
+            const toggleVoice = async (locale) => {
+              if (state.voice.phase === 'requesting' || state.voice.phase === 'transcribing') return;
+              if (state.voice.active) {
+                if (state.pageRecorder) { state.pageRecorder.stop(); return; }
+                const r = await fetch('/newmark-newmate', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: JSON.stringify({ action: 'voice', active: false }) });
+                const v = await r.json().catch(() => null);
+                if (v) syncFromServer(v);
+                return;
+              }
+              state.voice = { ...state.voice, phase: 'requesting', error: '' };
+              emit();
+              try {
+                const statusRes = await fetch('/newmark-newmate/stt/status', { cache: 'no-store' });
+                const statusBody = await statusRes.json().catch(() => null);
+                if (!statusBody?.available) {
+                  state.voice = { ...state.voice, active: false, phase: 'error', error: tr('DSH 原生语音识别（speechToText）未启用或未就绪', 'DSH native speech-to-text is unavailable', locale) };
+                  emit();
+                  return;
+                }
+                if (!statusBody.ready && statusBody.canPrepare) {
+                  fetch('/newmark-newmate/stt/prepare', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: '{}' }).catch(() => {});
+                }
+                const r = await fetch('/newmark-newmate', { method: 'POST', headers: { 'content-type': 'application/json', 'x-newmark-newmate': '1' }, body: JSON.stringify({ action: 'voice', active: true }) });
+                const v = await r.json().catch(() => null);
+                if (!r.ok || !v?.ok) {
+                  state.voice = { ...state.voice, active: false, phase: 'error', error: v?.error || tr('无法启动语音输入', 'Failed to start voice input', locale) };
+                  emit();
+                  return;
+                }
+                syncFromServer(v);
+                if (v.globalVoice?.source === 'page') {
+                  startPageFallbackRecorder(locale, statusBody);
+                }
+              } catch (err) {
+                state.voice = { ...state.voice, active: false, phase: 'error', error: err?.message || String(err) };
+                emit();
+              }
+            };
+            return { state, syncFromServer, reportDraft, toggleVoice, voiceDraftWindowOpen, subscribe(fn) { state.listeners.add(fn); return () => state.listeners.delete(fn); }, snapshot() { return { voice: { ...state.voice }, draft: { ...state.draft } }; } };
+          })();
+
           function NewMatePanel() {
             const locale = useLocale();
             const [preview,setPreview]=React.useState(null),[previewExpanded,setPreviewExpanded]=React.useState(false),[previewSource,setPreviewSource]=React.useState(false);
@@ -2474,12 +2814,21 @@ function readPageGlobals() {
 
             const [state, setState] = React.useState({ messages: [], tasks: [], threads:[], contextEpochs: [], settings:{companion:false,notifications:false} });
   const [answering,setAnswering]=React.useState(null);
-            const [text, setText] = React.useState('');
+            const [text, setText] = React.useState(() => globalVoiceController.snapshot().draft.text || '');
             // Files the user picked for the NEXT message. They are uploaded one by one (the bytes
             // go to /newmark-newmate/upload, never through the JSON action), and only the returned
             // attachment record travels with the 'chat' post, so the message stays small.
             const [files,setFiles]=React.useState([]),[uploading,setUploading]=React.useState(false);
             const fileInput=React.useRef(null);
+            const [voiceState,setVoiceState]=React.useState(() => globalVoiceController.snapshot().voice);
+            const voicePhase = voiceState.phase === 'recording' || voiceState.phase === 'transcribing' || voiceState.phase === 'requesting' ? voiceState.phase : 'idle';
+            const [voiceSeconds,setVoiceSeconds]=React.useState(0);
+            const lastDraftRevRef=React.useRef(globalVoiceController.snapshot().draft.rev);
+            // IME composition is user-owned: never assign text from polling/voice while the
+            // textarea is composing. Voice partials wait as one latest snapshot until compositionend
+            // and are dropped if voice has ended meanwhile; ordinary typing never posts mid-composition.
+            const composingRef=React.useRef(false);
+            const pendingVoiceRef=React.useRef(null);
             const [error, setError] = React.useState('');
             const [sending, setSending] = React.useState(false);
             const [busy,setBusy]=React.useState(false),[settingsView,setSettingsView]=React.useState(window.__NEWMARK_NEWMATE_OPEN_SETTINGS__===true),[visibleCount,setVisibleCount]=React.useState(80),[awayFromBottom,setAwayFromBottom]=React.useState(false);
@@ -2598,13 +2947,13 @@ function readPageGlobals() {
               const name=String(tool||'');
               if (locale==='en') {
                 if (/^memory_lab_/.test(name)||/^shortMemory_/.test(name)) return 'checking memory';
-                if (name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return 'controlling desktop';
+                if (name==='computer_use_fast'||name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return 'controlling desktop';
                 if (name==='newmate_ask') return 'asking user';
                 if (name==='newmate_shell') return 'running a command';
                 return 'running tool';
               }
               if (/^memory_lab_/.test(name)||/^shortMemory_/.test(name)) return '查看记忆';
-              if (name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return '控制电脑';
+              if (name==='computer_use_fast'||name==='computer_use'||name==='screen_capture'||name==='cua'||name==='cua_run_code') return '控制电脑';
               if (name==='newmate_ask') return '询问用户';
               if (name==='newmate_shell') return '运行命令';
               return '调用工具';
@@ -2669,10 +3018,10 @@ function readPageGlobals() {
             async function refresh() {
               const token=++revision.current;
               const response = await fetch('/newmark-newmate', { cache: 'no-store' });
-              const value = await response.json(); if (!response.ok || !value.ok) throw Error(value.error || tr('读取失败','Failed to load')); if(token===revision.current)setState(value);
+              const value = await response.json(); if (!response.ok || !value.ok) throw Error(value.error || tr('读取失败','Failed to load')); if(token===revision.current){globalVoiceController.syncFromServer(value);setState(value);}
             }
             React.useEffect(() => { let disposed = false;
-              const read = async () => { const token=++revision.current;try { const response = await fetch('/newmark-newmate', {cache:'no-store'}); const value = await response.json(); if (!disposed&&token===revision.current) { if (!response.ok || !value.ok) setError(value.error || tr('读取失败','Failed to load')); else setState(value); } } catch(e) { if (!disposed) setError(e.message); } };
+              const read = async () => { const token=++revision.current;try { const response = await fetch('/newmark-newmate', {cache:'no-store'}); const value = await response.json(); if (!disposed&&token===revision.current) { if (!response.ok || !value.ok) setError(value.error || tr('读取失败','Failed to load')); else { globalVoiceController.syncFromServer(value); setState(value); } } } catch(e) { if (!disposed) setError(e.message); } };
               read(); const timer = setInterval(read, 2000); return () => { disposed = true; clearInterval(timer); };
             }, [state.agentLoop?.running, locale]);
             React.useEffect(() => {
@@ -2709,7 +3058,39 @@ function readPageGlobals() {
               observer.observe(feedContent.current);
               return()=>observer.disconnect();
             },[settingsView]);
-            React.useEffect(()=>{setText(drafts.current[threadId]||'');},[threadId]);
+            React.useEffect(()=>{
+              if(lastDraftRevRef.current<0 && drafts.current[threadId]) setText(drafts.current[threadId]||'');
+            },[threadId]);
+            React.useEffect(()=>{
+              const applySnap=snap=>{
+                setVoiceState(snap.voice);
+                if(snap.voice.phase==='error' && snap.voice.error) setError(snap.voice.error);
+                if(snap.draft.rev>lastDraftRevRef.current){
+                  const nextRev=snap.draft.rev;
+                  const fromVoice=snap.draft.source==='voice';
+                  const voiceOn=snap.voice.active===true||snap.voice.phase==='transcribing';
+                  lastDraftRevRef.current=nextRev;
+                  if(fromVoice&&!voiceOn){pendingVoiceRef.current=null;return;}
+                  if(composingRef.current){
+                    if(fromVoice)pendingVoiceRef.current=snap;
+                    return;
+                  }
+                  pendingVoiceRef.current=null;
+                  setText(snap.draft.text);
+                  if(threadId) drafts.current[threadId]=snap.draft.text;
+                }
+              };
+              pendingVoiceRef.current=null;
+              applySnap(globalVoiceController.snapshot());
+              return globalVoiceController.subscribe(applySnap);
+            },[threadId]);
+            React.useEffect(()=>{
+              if(!voiceState.active){setVoiceSeconds(0);return undefined;}
+              const update=()=>setVoiceSeconds(Math.max(0,Math.floor((Date.now()-(voiceState.startedAt||Date.now()))/1000)));
+              update();
+              const t=setInterval(update,250);
+              return()=>clearInterval(t);
+            },[voiceState.active,voiceState.startedAt]);
             React.useEffect(()=>{
               const publish=focused=>fetch('/newmark-newmate',{method:'POST',keepalive:true,headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:focused?'read':'presence',id:threadId,focused,client:readerClient.current,sequence:++readerSequence.current})}).catch(()=>{});
               const mark=()=>publish(Boolean(!settingsView&&threadId&&document.visibilityState!=='hidden'&&document.hasFocus?.()));
@@ -2718,6 +3099,10 @@ function readPageGlobals() {
               const timer=setInterval(mark,5000);
               return()=>{clearInterval(timer);window.removeEventListener('focus',mark);window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',mark);publish(false);};
             },[threadId,settingsView]);
+            function toggleVoiceInput() {
+              setError('');
+              return globalVoiceController.toggleVoice(locale);
+            }
             async function post(input) { const r = await fetch('/newmark-newmate', { method:'POST', headers:{'content-type':'application/json','x-newmark-newmate':'1'}, body:JSON.stringify(input) }); const v = await r.json(); if (!r.ok || !v.ok) throw Error(v.error || tr('提交失败','Submit failed')); await refresh(); }
             async function act(input){if(busy)return;setBusy(true);setError('');try{await post(input);}catch(e){setError(e.message);}finally{setBusy(false);}}
             async function attach(list){const picked=[...(list||[])];if(!picked.length)return;setUploading(true);setError('');try{for(const item of picked){const response=await fetch('/newmark-newmate/upload',{method:'POST',headers:{'content-type':'application/octet-stream','x-newmark-newmate':'1','x-newmate-filename':encodeURIComponent(item.name||'file.bin')},body:item});const value=await response.json();if(!response.ok||!value.ok)throw Error(value.error||(tr('上传失败：','Upload failed: ')+(item.name||tr('文件','file'))));setFiles(current=>[...current,value.attachment].slice(0,8));}}catch(e){setError(e.message);}finally{setUploading(false);}}
@@ -2728,6 +3113,7 @@ function readPageGlobals() {
               const optimisticMsg={id:optimisticId,threadId,role:'user',text:message,at:sentAt,source:'chat_input',...(attached.length?{attachments:attached}:{})};
               setSending(true);setError('');follow.current=true;setAwayFromBottom(false);
               if(drafts.current[threadId]===message){drafts.current[threadId]='';setText('');}
+              globalVoiceController.reportDraft('', { immediate: false });
               setFiles([]);
               ++revision.current;
               setState(current=>({...current,messages:[...(current.messages||[]),optimisticMsg]}));
@@ -2792,11 +3178,11 @@ function readPageGlobals() {
                 h('div',{className:'nm-feed',ref:feed,role:'log','aria-live':'polite',onScroll:onFeedScroll},
                   h('div',{ref:feedContent,style:{display:'flow-root'}},
                   hiddenCount>0&&h('div',{className:'nm-load-older'},h('button',{type:'button',onClick:loadOlderHistory},tr('查看更早记录（还有 '+hiddenCount+' 条）','View earlier history ('+hiddenCount+' more)',locale))),
-                  !visibleItems.length?h('div',{className:'nm-welcome'},h('div',{className:'nm-welcome-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:40,height:40,objectFit:'contain',transform:'scale(1.65)'}})),h('h3',null,tr('今天想聊些什么？','What would you like to talk about today?',locale)),h('p',null,tr('聊聊最近的想法，梳理接下来的计划。\n我会带着你的记忆，慢慢了解你。',"Chat about recent thoughts or organize what's next.\nI'll get to know you gradually with your memory.",locale)),h('div',{className:'nm-prompts'},...welcomePrompts.map(prompt=>h('button',{key:prompt,onClick:()=>{setText(prompt);drafts.current[threadId]=prompt;}},prompt)))):
+                  !visibleItems.length?h('div',{className:'nm-welcome'},h('div',{className:'nm-welcome-mark','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:40,height:40,objectFit:'contain',transform:'scale(1.65)'}})),h('h3',null,tr('今天想聊些什么？','What would you like to talk about today?',locale)),h('p',null,tr('聊聊最近的想法，梳理接下来的计划。\n我会带着你的记忆，慢慢了解你。',"Chat about recent thoughts or organize what's next.\nI'll get to know you gradually with your memory.",locale)),h('div',{className:'nm-prompts'},...welcomePrompts.map(prompt=>h('button',{key:prompt,onClick:()=>{setText(prompt);drafts.current[threadId]=prompt;globalVoiceController.reportDraft(prompt,{immediate:true});}},prompt)))):
                   visibleItems.map(entry=>entry._kind==='epoch'?h('div',{key:entry.id,className:'nm-epoch-divider',role:'separator'},h('span',null,tr('上下文已刷新 · 全量记忆已更新 · ','Context refreshed · Full memory updated · ',locale)+formatMessageTime(entry.at))):entry._kind==='task-notice'?(entry.expired?h('div',{key:entry.id,className:'nm-task-notice expired',role:'note'},h('span',null,tr('此轮回复未完成 · ','Reply did not finish · ',locale)+formatMessageTime(entry.at))):(()=>{const rawErr=String(entry.task?.error||'').trim();const shortErr=rawErr.length>140?rawErr.slice(0,140)+'…':rawErr;return h('div',{key:entry.id,className:'nm-task-notice current',role:'note'},h('span',null,(shortErr?tr('此轮回复未完成','Reply did not finish',locale)+tr('：',': ',locale)+shortErr:tr('此轮回复未完成','Reply did not finish',locale))+' · '+formatMessageTime(entry.at)));})()):(()=>{const m=entry.message,userSource=m.role==='user'?resolveUserSourceBadge(m):null;return h('article',{key:m.id,className:`nm-message ${m.role==='user'?'user':'assistant'}${m.interim?' interim':''}`},h('div',{className:'nm-message-label'},m.role!=='user'&&h('span',{className:'nm-avatar','aria-hidden':true},h('img',{src:'/newmark-newmate/avatar.png',alt:'',style:{width:24,height:24,objectFit:'contain',transform:'scale(1.65)'}})),m.role==='user'?null:'NewMate',userSource&&h('span',{className:'nm-source','data-source':userSource.id},userSource.label),m.proactive&&h('span',{className:'nm-proactive'},tr('主动消息','Proactive',locale)),m.interim&&h('span',{className:'nm-proactive'},tr('进行中','In progress',locale)),h('time',{dateTime:new Date(m.at).toISOString()},formatMessageTime(m.at))),h('div',{className:'nm-message-body'},m.role==='assistant'?h(NewMateReply,{message:m}):h(React.Fragment,null,(Array.isArray(m.attachments)?m.attachments:[]).map(a=>h('span',{key:a.id,className:'nm-attach'},'📎 '+a.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((a.bytes||0)/1024))+' KB'))),m.text)));})()),
                   state.contextRefresh?.running&&h('p',{className:'nm-refresh-banner',role:'status'},tr('正在全量扫掠记忆并重新注入上下文…','Sweeping full memory and re-injecting context...',locale)),
                   pending&&h(LiveStatus,{loop:state.agentLoop,question:state.question}),renderLiveThought(state.agentLoop),!state.question?.approval&&renderQuestion(state.question))),
-                h('div',{className:'nm-composer-wrap'},awayFromBottom&&visibleItems.length>0&&h('button',{type:'button',className:'nm-scroll-bottom','aria-label':tr('回到底部','Back to bottom',locale),title:tr('回到底部','Back to bottom',locale),onClick:scrollToBottom},h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:'M8 3v10'}),h('path',{d:'M3.5 8.5L8 13l4.5-4.5'})),h('span',null,tr('回到底部','Back to bottom',locale))),error&&h('p',{role:'alert',className:'nm-error'},error),h('form',{className:'nm-composer',onSubmit:send},h('input',{type:'file',multiple:true,ref:fileInput,style:{display:'none'},'aria-hidden':true,onChange:e=>{const picked=[...(e.target.files||[])];e.target.value='';attach(picked);}}),files.length?h('div',{className:'nm-attachments','aria-label':tr('本条消息的附件','Attachments for this message',locale)},...files.map(f=>h('span',{key:f.id,className:'nm-attach'},'📎 '+f.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((f.bytes||0)/1024))+' KB'),h('button',{type:'button','aria-label':tr('移除附件 ','Remove attachment ',locale)+f.name,onClick:()=>setFiles(current=>current.filter(x=>x.id!==f.id))},'×')))):null,h('textarea',{value:text,rows:2,maxLength:16000,'aria-label':tr('给 NewMate 的消息','Message to NewMate',locale),placeholder:threadId?(state.interaction?.running?tr('补充要求，直接引导当前回复…','Add details to guide the current reply...',locale):tr('和 NewMate 聊聊…','Chat with NewMate...',locale)):tr('新建一段对话，开始聊聊…','Start a new conversation...',locale),disabled:!threadId,onChange:e=>{setText(e.target.value);drafts.current[threadId]=e.target.value;},onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing){e.preventDefault();send();}}}),h('div',{className:'nm-composer-row'},h('button',{type:'button',className:'nm-attach-btn','aria-label':tr('上传文件给 NewMate','Upload files to NewMate',locale),disabled:sending||uploading||!threadId,onClick:()=>fileInput.current?.click()},uploading?tr('上传中…','Uploading...',locale):tr('📎 上传文件','📎 Upload File',locale)),h('span',{className:'nm-composer-hint'},state.interaction?.running?tr('Enter 加入引导 · Shift + Enter 换行','Enter to guide · Shift + Enter for newline',locale):tr('Enter 发送 · Shift + Enter 换行','Enter to send · Shift + Enter for newline',locale)),h('button',{type:'submit',className:'nm-send',disabled:sending||!threadId||(!text.trim()&&!files.length)},sending?tr('发送中…','Sending...',locale):state.interaction?.running?tr('引导','Guide',locale):tr('发送','Send',locale)))))),
+                h('div',{className:'nm-composer-wrap'},awayFromBottom&&visibleItems.length>0&&h('button',{type:'button',className:'nm-scroll-bottom','aria-label':tr('回到底部','Back to bottom',locale),title:tr('回到底部','Back to bottom',locale),onClick:scrollToBottom},h('svg',{width:13,height:13,viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:'M8 3v10'}),h('path',{d:'M3.5 8.5L8 13l4.5-4.5'})),h('span',null,tr('回到底部','Back to bottom',locale))),error&&h('p',{role:'alert',className:'nm-error'},error),h('form',{className:'nm-composer',onSubmit:send},h('input',{type:'file',multiple:true,ref:fileInput,style:{display:'none'},'aria-hidden':true,onChange:e=>{const picked=[...(e.target.files||[])];e.target.value='';attach(picked);}}),files.length?h('div',{className:'nm-attachments','aria-label':tr('本条消息的附件','Attachments for this message',locale)},...files.map(f=>h('span',{key:f.id,className:'nm-attach'},'📎 '+f.name,h('span',{className:'nm-attach-size'},Math.max(1,Math.round((f.bytes||0)/1024))+' KB'),h('button',{type:'button','aria-label':tr('移除附件 ','Remove attachment ',locale)+f.name,onClick:()=>setFiles(current=>current.filter(x=>x.id!==f.id))},'×')))):null,h('textarea',{value:text,rows:2,maxLength:16000,'aria-label':tr('给 NewMate 的消息','Message to NewMate',locale),placeholder:threadId?(state.interaction?.running?tr('补充要求，直接引导当前回复…','Add details to guide the current reply...',locale):tr('和 NewMate 聊聊…','Chat with NewMate...',locale)):tr('新建一段对话，开始聊聊…','Start a new conversation...',locale),disabled:!threadId,onCompositionStart:()=>{composingRef.current=true;},onCompositionEnd:e=>{composingRef.current=false;const v=e.currentTarget.value;const pending=pendingVoiceRef.current;pendingVoiceRef.current=null;if(pending&&globalVoiceController.voiceDraftWindowOpen()){lastDraftRevRef.current=pending.draft.rev;setText(pending.draft.text);if(threadId)drafts.current[threadId]=pending.draft.text;return;}setText(v);drafts.current[threadId]=v;globalVoiceController.reportDraft(v);},onChange:e=>{const v=e.currentTarget.value;setText(v);drafts.current[threadId]=v;if(!composingRef.current)globalVoiceController.reportDraft(v);},onKeyDown:e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing){e.preventDefault();send();}}}),h('div',{className:'nm-composer-row'},h('div',{className:'nm-composer-tools'},h('button',{type:'button',className:'nm-attach-btn','aria-label':tr('上传文件给 NewMate','Upload files to NewMate',locale),disabled:sending||uploading||!threadId,onClick:()=>fileInput.current?.click()},uploading?tr('上传中…','Uploading...',locale):tr('📎 上传文件','📎 Upload File',locale)),h('button',{type:'button',className:'nm-voice-btn'+(voicePhase==='recording'?' recording':voicePhase!=='idle'?' busy':''),'aria-label':voicePhase==='recording'?tr('停止语音输入','Stop voice input',locale):voicePhase==='transcribing'?tr('转写中…','Transcribing...',locale):voicePhase==='requesting'?tr('准备中…','Starting...',locale):tr('语音输入','Voice input',locale),title:voicePhase==='recording'?tr('停止语音输入 ','Stop voice input ',locale)+Math.floor(voiceSeconds/60)+':'+String(voiceSeconds%60).padStart(2,'0'):voicePhase==='transcribing'?tr('转写中…','Transcribing...',locale):voicePhase==='requesting'?tr('准备中…','Starting...',locale):tr('语音输入','Voice input',locale),'aria-pressed':voicePhase==='recording',disabled:sending||!threadId||voicePhase==='requesting'||voicePhase==='transcribing',onClick:toggleVoiceInput},h('svg',{width:14,height:14,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('rect',{x:9,y:2,width:6,height:12,rx:3}),h('path',{d:'M5 10a7 7 0 0 0 14 0'}),h('line',{x1:12,y1:17,x2:12,y2:22}),h('line',{x1:8,y1:22,x2:16,y2:22})))),h('span',{className:'nm-composer-hint'},state.interaction?.running?tr('Enter 加入引导 · Shift + Enter 换行','Enter to guide · Shift + Enter for newline',locale):tr('Enter 发送 · Shift + Enter 换行','Enter to send · Shift + Enter for newline',locale)),h('button',{type:'submit',className:'nm-send',disabled:sending||!threadId||(!text.trim()&&!files.length)},sending?tr('发送中…','Sending...',locale):state.interaction?.running?tr('引导','Guide',locale):tr('发送','Send',locale)))))),
                 renderTodos(),renderPreview(),state.question?.approval&&h('div',{className:'nm-cu-approval'},renderQuestion(state.question)));
           }
 
@@ -2805,14 +3191,15 @@ function readPageGlobals() {
             let disposed=false,last='',busy=false;const sync=async()=>{if(disposed||busy)return;busy=true;try{const probe=document.createElement('span');probe.style.cssText='position:fixed;visibility:hidden;background:var(--dsw-alias-bg-base)';document.body.appendChild(probe);const color=getComputedStyle(probe).backgroundColor;probe.remove();const rgb=color.match(/[\d.]+/g)?.slice(0,3).map(Number);const dark=rgb?.length===3?rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722<128:matchMedia('(prefers-color-scheme:dark)').matches;const scheme=dark?'dark':'light';if(document.documentElement.style.getPropertyValue('--nm-color-scheme')!==scheme)document.documentElement.style.setProperty('--nm-color-scheme',scheme);if(String(dark)!==last){const r=await fetch('/newmark-newmate',{method:'POST',headers:{'content-type':'application/json','x-newmark-newmate':'1'},body:JSON.stringify({action:'theme',dark})});if(r.ok&&!disposed)last=String(dark);}}catch{}finally{busy=false;}};const observer=new MutationObserver(sync);observer.observe(document.documentElement,{attributes:true});observer.observe(document.body,{attributes:true});const timer=setInterval(sync,3000);sync();return()=>{disposed=true;observer.disconnect();clearInterval(timer);};
           },'newmate-bubble-theme');
           ctx.effect(()=>{
-            let disposed=false,lastId=null,polling=false;
+            let disposed=false,lastId=null,polling=false,ticks=0;
             const open=async(threadId,page)=>{const layout=ctx.get?.('layout')||ctx.layout;if(!layout?.selectPanel)return false;window.__NEWMARK_NEWMATE_OPEN_SETTINGS__=page==='settings';layout.selectPanel('newmate');window.dispatchEvent(new CustomEvent('newmark-newmate-open-chat',{detail:{settings:page==='settings'}}));return true;};
             const read=async()=>{if(disposed||polling)return;polling=true;try{
               const r=await fetch('/newmark-newmate/events',{cache:'no-store'});if(!r.ok)return;const value=await r.json(),id=value.openChat?.id;
+              globalVoiceController.syncFromServer(value);
               if(lastId===null){lastId='';if(!id||Date.now()-Date.parse(value.openChat.at||'')>15000)lastId=id||'';}
               if(id&&id!==lastId&&await open(value.openChat.threadId,value.openChat.page))lastId=id;
             }catch{}finally{polling=false;}};
-            read();window.addEventListener?.('focus',read);window.document?.addEventListener?.('visibilitychange',read);const timer=setInterval(read,750);timer.unref?.();return()=>{disposed=true;clearInterval(timer);window.removeEventListener?.('focus',read);window.document?.removeEventListener?.('visibilitychange',read);};
+            read();window.addEventListener?.('focus',read);window.document?.addEventListener?.('visibilitychange',read);const timer=setInterval(()=>{ticks=(ticks+1)%3;if(ticks===0||globalVoiceController.state.voice.active||globalVoiceController.state.voice.phase==='transcribing')read();},250);timer.unref?.();return()=>{disposed=true;clearInterval(timer);window.removeEventListener?.('focus',read);window.document?.removeEventListener?.('visibilitychange',read);};
           },'newmate-pet-navigation');
           ctx.effect(() => {
             let releases = [];

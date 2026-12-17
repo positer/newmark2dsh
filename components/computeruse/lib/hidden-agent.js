@@ -1121,6 +1121,137 @@ public static class NmAgentWindow
     return (long)(ushort)delta << 16;
   }
 
+  [DllImport("user32.dll")]
+  static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
+
+  public static bool IsExtendedVirtualKey(int virtualKey)
+  {
+    return (virtualKey >= 0x21 && virtualKey <= 0x28) || virtualKey == 0x2D || virtualKey == 0x2E
+      || virtualKey == 0x90 || virtualKey == 0xA3 || virtualKey == 0xA4 || virtualKey == 0xA5
+      || virtualKey == 0x5B || virtualKey == 0x5C;
+  }
+
+  /** WM_KEYDOWN/WM_KEYUP LPARAM: repeat=1, scan code, extended prefix (arrows etc.), then key-up bits. */
+  public static long KeyMessageLParam(int virtualKey, bool keyUp)
+  {
+    uint vk = (uint)virtualKey;
+    uint value = 1u | ((MapVirtualKeyW(vk, 0) & 0xffu) << 16);
+    if (IsExtendedVirtualKey(virtualKey)) value |= (1u << 24);
+    if (keyUp) value |= (1u << 30) | (1u << 31);
+    return (long)unchecked((int)value);
+  }
+
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] state);
+  [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
+
+  public static bool LastDownOk = false;
+  public static bool LastUpOk = false;
+  public static string LastText = "";
+  public static int LastKeyboardEvents = 0;
+
+  /** Text produced by a virtual key under Shift, using the US layout this tool documents. */
+  public static char KeyText(int vk, bool shift)
+  {
+    if (vk >= 0x41 && vk <= 0x5a) return (char)(shift ? vk : vk + 32);
+    if (vk >= 0x30 && vk <= 0x39) return shift ? ")!@#$%^&*("[vk - 0x30] : (char)vk;
+    if (vk >= 0x60 && vk <= 0x69) return (char)vk;
+    switch (vk)
+    {
+      case 0x20: return ' ';
+      case 0x0d: return '\r';
+      case 0x08: return '\b';
+      case 0x09: return '\t';
+      case 0xba: return shift ? ':' : ';';
+      case 0xbb: return shift ? '+' : '=';
+      case 0xbc: return shift ? '<' : ',';
+      case 0xbd: return shift ? '_' : '-';
+      case 0xbe: return shift ? '>' : '.';
+      case 0xbf: return shift ? '?' : '/';
+      case 0xc0: return shift ? '~' : (char)0x60;
+      case 0xdb: return shift ? '{' : '[';
+      case 0xdc: return shift ? '|' : '\\';
+      case 0xdd: return shift ? '}' : ']';
+      case 0xde: return shift ? '"' : '\'';
+      case 0x6a: return '*';
+      case 0x6b: return '+';
+      case 0x6d: return '-';
+      case 0x6e: return '.';
+      case 0x6f: return '/';
+      default: return '\0';
+    }
+  }
+
+  /**
+   * Deliver one chord inside the hidden desktop. Posted modifier keydowns alone do not set
+   * Chromium's shiftKey/ctrlKey/altKey or synthesize text. Attach to the target UI thread,
+   * publish its keyboard-state bits synchronously, send keydown, one WM_CHAR where text is
+   * produced, then release in reverse. State is restored and the thread detached in finally.
+   * This only sends messages to the selected hidden-desktop window; it never calls SendInput.
+   */
+  public static bool SendKeyChord(IntPtr target, int[] sequence)
+  {
+    LastDownOk = false; LastUpOk = false; LastText = ""; LastKeyboardEvents = 0;
+    if (!IsWindow(target) || sequence == null || sequence.Length == 0) return false;
+    uint pid; uint targetThread = GetWindowThreadProcessId(target, out pid);
+    uint own = GetCurrentThreadId();
+    bool attached = false;
+    byte[] original = new byte[256];
+    bool haveState = GetKeyboardState(original);
+    try {
+      if (targetThread != 0 && targetThread != own) attached = AttachThreadInput(own, targetThread, true);
+      byte[] state = (byte[])original.Clone();
+      int final = sequence[sequence.Length - 1];
+      bool shift = false, ctrl = false, alt = false;
+      for (int i = 0; i < sequence.Length - 1; i++) {
+        int m = sequence[i];
+        state[m] = 0x80;
+        if (m == 0x10) shift = true; else if (m == 0x11) ctrl = true; else if (m == 0x12) alt = true;
+      }
+      if (haveState) SetKeyboardState(state);
+      LastDownOk = true; LastUpOk = true;
+      for (int i = 0; i < sequence.Length; i++) {
+        int vk = sequence[i];
+        SendMessageW(target, 0x0100, (IntPtr)vk, (IntPtr)(long)KeyMessageLParam(vk, false));
+        LastKeyboardEvents++;
+      }
+      if (!ctrl && !alt) {
+        char text = KeyText(final, shift);
+        if (text != '\0') {
+          LastText = text.ToString();
+          SendMessageW(target, 0x0102, (IntPtr)text, (IntPtr)(long)KeyMessageLParam(final, false));
+          LastKeyboardEvents++;
+        }
+      }
+      for (int i = sequence.Length - 1; i >= 0; i--) {
+        int vk = sequence[i];
+        if (i < sequence.Length - 1) { state[vk] = 0; if (haveState) SetKeyboardState(state); }
+        SendMessageW(target, 0x0101, (IntPtr)vk, (IntPtr)(long)KeyMessageLParam(vk, true));
+        LastKeyboardEvents++;
+      }
+      return true;
+    } finally {
+      if (haveState) SetKeyboardState(original);
+      if (attached) AttachThreadInput(own, targetThread, false);
+    }
+  }
+
+  /** Chromium receives keyboard messages on its render widget, not on the outer frame. */
+  public static IntPtr FindKeyboardTarget(IntPtr parent)
+  {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(parent, delegate(IntPtr hWnd, IntPtr lParam)
+    {
+      if (found != IntPtr.Zero) return false;
+      StringBuilder className = new StringBuilder(512);
+      GetClassNameW(hWnd, className, className.Capacity);
+      if (className.ToString().IndexOf("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase) >= 0) { found = hWnd; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found != IntPtr.Zero ? found : parent;
+  }
+
   /**
    * Which window a wheel event at this screen point would be delivered to, ON THIS DESKTOP.
    *
@@ -2029,14 +2160,30 @@ function Invoke-NmAgentRequest {
   }
 
   if ($op -eq 'key') {
-    $target = ConvertTo-NmHandle -Value ([string]$request.handle)
+    $root = ConvertTo-NmHandle -Value ([string]$request.handle)
+    $target = [NmAgentWindow]::FindKeyboardTarget($root)
     $virtualKey = [int]$request.vk
-    $down = [NmAgentWindow]::Post($target, [NmAgentWindow]::WM_KEYDOWN, [IntPtr][long]$virtualKey, [IntPtr]::Zero)
-    $up = [NmAgentWindow]::Post($target, [NmAgentWindow]::WM_KEYUP, [IntPtr][long]$virtualKey, [IntPtr]::Zero)
-    return (New-NmLine -Id $id -Ok $true -Fields @{
+    [int[]]$sequence = @($virtualKey)
+    if ($null -ne $request.keySequence) {
+      $parsedSequence = @()
+      foreach ($item in $request.keySequence) { $parsedSequence += [int]$item }
+      if ($parsedSequence.Count -gt 0) { $sequence = $parsedSequence }
+    }
+    $extendedAny = $false
+    foreach ($code in $sequence) { if ([NmAgentWindow]::IsExtendedVirtualKey($code)) { $extendedAny = $true } }
+    $sent = [NmAgentWindow]::SendKeyChord($target, [int[]]$sequence)
+    return (New-NmLine -Id $id -Ok ([bool]$sent) -Fields @{
       handle = [string]$request.handle
       vk = $virtualKey
-      posted = @{ down = [bool]$down; up = [bool]$up }
+      key_sequence = @($sequence)
+      target_handle = ('0x' + $target.ToInt64().ToString('x'))
+      target_class = [NmAgentWindow]::ClassNameOf($target)
+      routed_to_keyboard_child = ($target -ne $root)
+      extended = [bool]$extendedAny
+      text = [string][NmAgentWindow]::LastText
+      keyboard_events = [int][NmAgentWindow]::LastKeyboardEvents
+      key_delivery = 'synchronous-window-messages-with-key-state'
+      posted = @{ down = [bool][NmAgentWindow]::LastDownOk; up = [bool][NmAgentWindow]::LastUpOk }
     })
   }
 

@@ -228,7 +228,7 @@ export function createLoopStatus(now = Date.now) {
         active.currentTool = typeof view?.tool === 'string' ? view.tool : null;
         active.inFlight ??= new Map();
         active.inFlight.set(view.call_id ?? view.tool, active.currentTool);
-        if (view?.tool === 'computer_use' || view?.tool === 'screen_capture' || view?.tool === 'cua' || view?.tool === 'cua_run_code') {
+        if (view?.tool === 'computer_use_fast' || view?.tool === 'computer_use' || view?.tool === 'screen_capture' || view?.tool === 'cua' || view?.tool === 'cua_run_code') {
           active.used.add(view.tool);
         }
       } else if (type === 'tool_execution_end') {

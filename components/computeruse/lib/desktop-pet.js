@@ -23,9 +23,36 @@ let readerUntil = 0;
 let bubbleDark = true;
 let petLocale = 'zh';
 let cuMode='virtual',spacePreview={};
-export const DESKTOP_PET_EXPRESSIONS = Object.freeze(['neutral', 'thinking', 'idea', 'happy', 'confused', 'working']);
+export const DESKTOP_PET_EXPRESSIONS = Object.freeze(['neutral', 'thinking', 'idea', 'happy', 'confused', 'working', 'listening']);
 let expressionSeq = 0;
 let petExpression = { name: 'neutral', id: '', setAt: 0, expiresAt: 0 };
+let petVoice = { active: false, phase: 'idle', rev: 0, sessionId: '', source: '' };
+let petDraft = { text: '', rev: 0, source: '' };
+export function currentDesktopPetExpression() { return { ...petExpression }; }
+export function updateDesktopPetVoice(next = {}) {
+  const rev = Number.isFinite(next.rev) ? Number(next.rev) : petVoice.rev;
+  const active = next.active === true;
+  const phase = typeof next.phase === 'string' && next.phase ? next.phase : (active ? 'recording' : 'idle');
+  const sessionId = typeof next.sessionId === 'string' ? next.sessionId : '';
+  const source = typeof next.source === 'string' ? next.source : '';
+  if (petVoice.active === active && petVoice.phase === phase && petVoice.rev === rev && petVoice.sessionId === sessionId && petVoice.source === source) {
+    return { ok: true, voice: { ...petVoice } };
+  }
+  petVoice = { active, phase, rev, sessionId, source };
+  syncMode();
+  return { ok: true, voice: { ...petVoice } };
+}
+export function updateDesktopPetDraft(next = {}) {
+  const rev = Number.isFinite(next.rev) ? Number(next.rev) : petDraft.rev;
+  const text = typeof next.text === 'string' ? next.text.slice(0, 16000) : '';
+  const source = typeof next.source === 'string' ? next.source : '';
+  if (petDraft.text === text && petDraft.rev === rev && petDraft.source === source) {
+    return { ok: true, draft: { ...petDraft } };
+  }
+  petDraft = { text, rev, source };
+  syncMode();
+  return { ok: true, draft: { ...petDraft } };
+}
 export function updateDesktopPetExpression(name = 'neutral', { durationMs = 0, id } = {}) {
   const next = String(name || 'neutral');
   if (!DESKTOP_PET_EXPRESSIONS.includes(next)) throw Error(pickLocaleText(petLocale, '无效桌宠表情: ' + next, 'Invalid desktop pet expression: ' + next));
@@ -46,7 +73,7 @@ export function updateDesktopPetLocale(locale){const next=resolveLocale(locale);
 let openChat = {id:''};
 const notices = [];
 export const petPresentation = ({companion=false,cu=false}={}) => ({visible:companion||cu,companion,cu,outline:cu});
-function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,locale:petLocale,cuMode,spacePreview,expression:petExpression};}
+function mode() {return {...petPresentation({companion:users.has('companion'),cu:users.has('cu')}),dshExe:shellExe,readerUntil,bubbleDark,locale:petLocale,cuMode,spacePreview,expression:petExpression,voice:petVoice,draft:petDraft};}
 /**
  * Publish mode.json without losing an input receipt to a transient Windows sharing violation.
  * The pet reads this file while Node writes it; replacing through a private temp file keeps
@@ -79,11 +106,18 @@ export function writeDesktopPetMode(file, value) {
 }
 function syncMode() { if (record) writeDesktopPetMode(path.join(record.directory, 'mode.json'), mode()); }
 export function updateDesktopPetFocus(until) {readerUntil=Number.isFinite(until)?until:0;syncMode();}
+export function writeDesktopPetVoiceResult(value) {
+  if (!record) return false;
+  return writeDesktopPetMode(path.join(record.directory, 'pet-voice-res.json'), value);
+}
 export function companionPetEvents() {
   if(record)try {const value=JSON.parse(fs.readFileSync(path.join(record.directory,'open-chat.json'),'utf8'));if(value.id)openChat=value;}catch{}
   let command=null;if(record)try{command=JSON.parse(fs.readFileSync(path.join(record.directory,'companion-command.json'),'utf8'));}catch{}
   let inputs=[];if(record)try{const parsed=JSON.parse(fs.readFileSync(path.join(record.directory,'pet-inputs.json'),'utf8'));if(Array.isArray(parsed))inputs=parsed;}catch{}
-  return{openChat,command,inputs,notifications:[],...desktopPetState(),users:[...users.keys()]};
+  let voiceRequest=null;if(record)try{const parsed=JSON.parse(fs.readFileSync(path.join(record.directory,'pet-voice-req.json'),'utf8'));if(parsed&&typeof parsed.id==='string')voiceRequest=parsed;}catch{}
+  let voiceState=null;if(record)try{const parsed=JSON.parse(fs.readFileSync(path.join(record.directory,'pet-voice-state.json'),'utf8'));if(parsed&&typeof parsed.eventId==='string')voiceState=parsed;}catch{}
+  let petDraftEvent=null;if(record)try{const parsed=JSON.parse(fs.readFileSync(path.join(record.directory,'pet-draft.json'),'utf8'));if(parsed&&typeof parsed.id==='string')petDraftEvent=parsed;}catch{}
+  return{openChat,command,inputs,voiceRequest,voiceState,petDraft:petDraftEvent,sessionDir:record?record.directory:'',notifications:[],...desktopPetState(),users:[...users.keys()]};
 }
 // Kept for old clients; NewMate has no OS notification outbox.
 export function claimDesktopPetNotice(){return{ok:true,notice:null};}
@@ -112,7 +146,7 @@ function run(file, args) {
 export async function compileDesktopPet() {
   if(process.platform==='darwin'){
     const source=path.join(here,'desktop-pet-darwin.swift'),hash=crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex').slice(0,20),directory=path.join(root,'bin',hash),executable=path.join(directory,'newmark-desktop-pet');fs.mkdirSync(directory,{recursive:true,mode:0o700});
-    if(!fs.existsSync(executable)){const candidate=executable+'.'+process.pid+'.tmp';try{await run('/usr/bin/xcrun',['swiftc','-parse-as-library',source,'-o',candidate,'-framework','AppKit','-framework','CoreGraphics']);fs.chmodSync(candidate,0o700);fs.renameSync(candidate,executable);}finally{fs.rmSync(candidate,{force:true});}}return executable;
+    if(!fs.existsSync(executable)){const candidate=executable+'.'+process.pid+'.tmp';try{await run('/usr/bin/xcrun',['swiftc','-parse-as-library',source,'-o',candidate,'-framework','AppKit','-framework','CoreGraphics','-framework','AVFoundation']);fs.chmodSync(candidate,0o700);fs.renameSync(candidate,executable);}finally{fs.rmSync(candidate,{force:true});}}return executable;
   }
   const source = path.join(here, 'desktop-pet.cs');
   const menuSource = path.join(here, 'desktop-menu.cs');
@@ -156,7 +190,7 @@ export function desktopPetContract() {
     outline: { source: 'image-alpha-silhouette', colors: ['#000000', '#ffffff', '#000000', '#ffffff'], cycle_ms: 3000, hidden_while_any_viewer_expanded: true },
     viewer: { read_only: true, input_forwarding: false, full_screen: 'monitor-containing-pet', close: ['pet-click', 'Escape'], capture: 'isolated-process/EnumDesktopWindows/PrintWindow', stale_frame_timeout_ms: 3000 },
     implicit_stop_paths: ['owner-process-exit'],
-    companion: { shared_with_cu:true, outline:false, open_chat:'double-click', right_click:'capsule-input', quick_input:{ trigger:'right-click', buttons:0, submit:'Enter', newline:'Shift+Enter', dismiss:['click-outside','Escape','submit'] }, notifications:'desktop-bubble-only', tray:false },
+    companion: { shared_with_cu:true, outline:false, open_chat:'double-click', right_click:'capsule-input', quick_input:{ trigger:'right-click', buttons:1, voice:true, global_voice:true, synced_draft:true, submit:'Enter', newline:'Shift+Enter', dismiss:['click-outside','Escape','submit'] }, notifications:'desktop-bubble-only', tray:false },
   };
 }
 
@@ -243,9 +277,14 @@ export async function startDesktopPet({ ownerPid = process.pid, desktop, userRoo
           if (code) { try { lastError = fs.readFileSync(path.join(directory, 'error.json'), 'utf8'); } catch { lastError = `Pet exited ${code}`; } }
         }
         // These are only files created for this exact session, never user files.
-        for (const name of ['config.json', 'status.json', 'status.json.tmp', 'mode.json', 'notifications.json', 'notification-ack.json', 'notification-ack.json.tmp', 'open-chat.json', 'open-chat.json.tmp','companion-command.json','companion-command.json.tmp', 'pet-inputs.json', 'pet-inputs.json.tmp', 'menu.html', 'viewer.html', 'frame.png', 'frame.png.tmp', 'capture.json', 'capture.json.tmp', 'capture-error.json', 'capture-error.json.tmp', 'error.json', 'error.json.tmp', 'stop']) {
+        for (const name of ['config.json', 'status.json', 'status.json.tmp', 'mode.json', 'notifications.json', 'notification-ack.json', 'notification-ack.json.tmp', 'open-chat.json', 'open-chat.json.tmp','companion-command.json','companion-command.json.tmp', 'pet-inputs.json', 'pet-inputs.json.tmp', 'pet-voice-req.json', 'pet-voice-req.json.tmp', 'pet-voice-res.json', 'pet-voice-res.json.tmp', 'pet-voice-state.json', 'pet-voice-state.json.tmp', 'pet-draft.json', 'pet-draft.json.tmp', 'menu.html', 'viewer.html', 'frame.png', 'frame.png.tmp', 'capture.json', 'capture.json.tmp', 'capture-error.json', 'capture-error.json.tmp', 'error.json', 'error.json.tmp', 'stop']) {
           try { fs.unlinkSync(path.join(directory, name)); } catch { }
         }
+        try {
+          for (const entry of fs.readdirSync(directory)) {
+            if (/^pet-voice-.*\.wav$/i.test(entry)) try { fs.unlinkSync(path.join(directory, entry)); } catch { }
+          }
+        } catch { }
         try { fs.rmdirSync(directory); } catch { }
       });
       for (let i = 0; i < 100; i++) {

@@ -426,10 +426,17 @@ internal sealed class DesktopPet : Form {
     private int currentDpi, padding, topPadding, bodyMargin;
     private long appearedAt, previousTick, exitStarted=-1;
     private string expressionName="neutral", expressionId="", lastRemoteExpressionId="";
-    private long expressionExpiresUtc=0, expressionStartedAt=0;
+    private string remoteExpressionName="neutral";
+    private long expressionExpiresUtc=0, expressionStartedAt=0, remoteExpressionExpiresUtc=0;
     private string prevExpressionName="neutral";
     private long prevExpressionFadeStart=0, prevExpressionFadeMs=420;
     private double prevExpressionElapsed=0;
+    private System.Windows.Forms.Timer voiceTimer;
+    private PetVoiceRecorder voiceRecorder;
+    private string activeVoiceId="", voicePhase="idle", voiceDetail="", voiceSessionId="", voicePendingTailWav="", sharedDraftText="";
+    private long voiceRequestedTick=0;
+    private int voiceSeq=0, voiceSegStartBytes=0, voiceLastSentBytes=0, voiceLastReqTick=0, lastRemoteVoiceRev=-1, lastRemoteDraftRev=-1;
+    private bool voiceStopping=false, voiceActiveHasUncommitted=false, remoteVoiceActive=false;
     private bool viewerOpening, allowClose, trimCanvas;
     private readonly List<Point> outline=new List<Point>();
     private readonly List<double> phases=new List<double>();
@@ -498,6 +505,7 @@ internal sealed class DesktopPet : Form {
                 else if(nextName=="confused"){ stretchX.Velocity-=1.0; stretchY.Velocity+=1.2; }
                 else if(nextName=="working"){ stretchX.Velocity+=0.9; stretchY.Velocity-=0.7; }
                 else if(nextName=="thinking"){ stretchX.Velocity-=0.6; stretchY.Velocity+=0.7; }
+                else if(nextName=="listening"){ stretchX.Velocity-=0.9; stretchY.Velocity+=1.3; }
             }
             return;
         }
@@ -515,6 +523,7 @@ internal sealed class DesktopPet : Form {
         else if(nextName=="confused"){ stretchX.Velocity-=1.0; stretchY.Velocity+=1.2; }
         else if(nextName=="working"){ stretchX.Velocity+=0.9; stretchY.Velocity-=0.7; }
         else if(nextName=="thinking"){ stretchX.Velocity-=0.6; stretchY.Velocity+=0.7; }
+        else if(nextName=="listening"){ stretchX.Velocity-=0.9; stretchY.Velocity+=1.3; }
         else if(nextName=="neutral"){ stretchX.Velocity+=0.4; stretchY.Velocity-=0.3; }
     }
 
@@ -554,6 +563,9 @@ internal sealed class DesktopPet : Form {
         Rectangle area=Screen.FromPoint(Cursor.Position).WorkingArea;
         Location=new Point(area.Right-Width-24,area.Bottom-Height-24);
         timer=new PetFrameClock(this,delegate{Tick(this,EventArgs.Empty);});
+        voiceTimer=new System.Windows.Forms.Timer();
+        voiceTimer.Interval=120;
+        voiceTimer.Tick+=OnGlobalVoiceTick;
         Shown+=delegate { appearedAt=previousTick=clock.ElapsedMilliseconds; Render(); WriteStatus(); timer.Start(); BeginInvoke((Action)delegate{if(!String.IsNullOrEmpty(config.menuShellPath)&&File.Exists(config.menuShellPath)){EnsureCapsuleHost();dshMenu.Warm();}}); };
     }
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -609,22 +621,297 @@ internal sealed class DesktopPet : Form {
 
     private void EnsureCapsuleHost() {
         if(dshMenu==null) {
-            dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)PresentFallbackInput();},SubmitInput);
+            dshMenu=new DshPetMenu(config,ChangeScale,WriteStatus,delegate(Point point){if(exitStarted<0)PresentFallbackInput();},SubmitInput,ToggleLocalVoice,HandleLocalDraftChanged);
             dshMenu.SetTheme(bubbleDark);
             dshMenu.SetLocale(petLocale);
+            if (!String.IsNullOrEmpty(sharedDraftText) || lastRemoteDraftRev >= 0) dshMenu.SetSharedDraft(sharedDraftText, lastRemoteDraftRev);
+            if (voicePhase != "idle" || !String.IsNullOrEmpty(voiceDetail)) dshMenu.SetExternalVoiceState(voicePhase, voiceDetail);
         }
     }
     private void PresentFallbackInput() {
         if(exitStarted>=0)return;
-        if(fallbackInput==null) fallbackInput=new NativeCapsuleInput(SubmitInput,WriteStatus);
+        if(fallbackInput==null) fallbackInput=new NativeCapsuleInput(SubmitInput,WriteStatus,config.directory,ToggleLocalVoice,HandleLocalDraftChanged);
         fallbackInput.ApplyTheme(bubbleDark);
         fallbackInput.SetLocale(petLocale);
+        fallbackInput.SetSharedDraft(sharedDraftText);
+        fallbackInput.SetExternalVoiceState(voicePhase, voiceDetail);
         fallbackInput.Present(Bounds);
+    }
+    private bool IsVoiceListeningActive() {
+        return (voiceRecorder != null && voiceRecorder.IsRecording) || remoteVoiceActive;
+    }
+    private void SyncListeningExpression(bool listening) {
+        if (listening) {
+            TransitionExpression("listening", 0, expressionName != "listening");
+        } else if (expressionName == "listening") {
+            if (remoteExpressionName != "neutral" && remoteExpressionName != "listening" && (remoteExpressionExpiresUtc == 0 || UtcMillis() < remoteExpressionExpiresUtc)) {
+                TransitionExpression(remoteExpressionName, remoteExpressionExpiresUtc, false);
+            } else {
+                TransitionExpression("neutral", 0, false);
+            }
+        }
+    }
+    private void PushCapsuleVoiceState(string phase, string detail) {
+        voicePhase = String.IsNullOrEmpty(phase) ? "idle" : phase;
+        voiceDetail = detail ?? "";
+        if (dshMenu != null) dshMenu.SetExternalVoiceState(voicePhase, voiceDetail);
+        if (fallbackInput != null) fallbackInput.SetExternalVoiceState(voicePhase, voiceDetail);
+    }
+    private void PushCapsuleVoiceResult(string text, string sid, int seq, bool commit, string syncedDraft) {
+        if (syncedDraft != null) sharedDraftText = syncedDraft;
+        if (dshMenu != null) dshMenu.PushVoiceResult(text, sid, seq, commit, syncedDraft);
+        if (fallbackInput != null && syncedDraft != null) fallbackInput.SetSharedDraft(syncedDraft);
+    }
+    private void PushCapsuleDraft(string text, int rev) {
+        string next = text ?? "";
+        sharedDraftText = next;
+        if (dshMenu != null) dshMenu.SetSharedDraft(next, rev);
+        if (fallbackInput != null) fallbackInput.SetSharedDraft(next);
+    }
+    private void WritePetVoiceState(string origin, bool active, string phase, string err, int cmdRev) {
+        if (String.IsNullOrEmpty(config.directory)) return;
+        PetFiles.WriteJson(Path.Combine(config.directory, "pet-voice-state.json"), new {
+            eventId = Guid.NewGuid().ToString("N"),
+            origin = origin ?? "pet",
+            active = active,
+            phase = String.IsNullOrEmpty(phase) ? (active ? "recording" : "idle") : phase,
+            error = err ?? "",
+            sessionId = voiceSessionId ?? "",
+            cmdRev = cmdRev,
+            at = DateTime.UtcNow.ToString("o")
+        });
+    }
+    private void HandleLocalDraftChanged(string text) {
+        string next = (text ?? "").Replace("\r\n", "\n");
+        if (next.Length > 16000) next = next.Substring(0, 16000);
+        sharedDraftText = next;
+        if (!String.IsNullOrEmpty(config.directory)) {
+            PetFiles.WriteJson(Path.Combine(config.directory, "pet-draft.json"), new {
+                id = Guid.NewGuid().ToString("N"),
+                text = next,
+                at = DateTime.UtcNow.ToString("o")
+            });
+        }
+    }
+    private void DispatchGlobalVoiceRequest(string wavName, bool commit) {
+        string id = Guid.NewGuid().ToString("N");
+        activeVoiceId = id;
+        voiceRequestedTick = Environment.TickCount;
+        voiceLastReqTick = Environment.TickCount;
+        PetFiles.WriteJson(Path.Combine(config.directory, "pet-voice-req.json"), new {
+            id = id,
+            sessionId = voiceSessionId,
+            seq = ++voiceSeq,
+            wavName = wavName,
+            final = commit,
+            commit = commit,
+            at = DateTime.UtcNow.ToString("o")
+        });
+    }
+    private void DeletePendingVoiceTail() {
+        if (!String.IsNullOrEmpty(voicePendingTailWav) && !String.IsNullOrEmpty(config.directory)) {
+            try { File.Delete(Path.Combine(config.directory, voicePendingTailWav)); } catch { }
+            voicePendingTailWav = "";
+        }
+    }
+    private void CancelGlobalVoiceRecorder() {
+        if (voiceTimer != null) voiceTimer.Stop();
+        activeVoiceId = "";
+        voiceStopping = false;
+        voiceActiveHasUncommitted = false;
+        DeletePendingVoiceTail();
+        if (voiceRecorder != null) {
+            try { voiceRecorder.Dispose(); } catch { }
+            voiceRecorder = null;
+        }
+    }
+    private void StartGlobalVoice(string origin, string sessionId, int cmdRev) {
+        if (exitStarted >= 0 || String.IsNullOrEmpty(config.directory)) return;
+        if (voiceRecorder != null && voiceRecorder.IsRecording) {
+            SyncListeningExpression(true);
+            PushCapsuleVoiceState("recording", "");
+            Render();
+            return;
+        }
+        if (voiceRecorder != null) { try { voiceRecorder.Dispose(); } catch { } voiceRecorder = null; }
+        voiceRecorder = new PetVoiceRecorder();
+        string startErr;
+        if (!voiceRecorder.Start(out startErr)) {
+            voiceRecorder.Dispose();
+            voiceRecorder = null;
+            remoteVoiceActive = false;
+            SyncListeningExpression(false);
+            PushCapsuleVoiceState("error", startErr);
+            WritePetVoiceState(origin, false, "error", startErr, cmdRev);
+            Render();
+            WriteStatus();
+            return;
+        }
+        voiceSessionId = String.IsNullOrEmpty(sessionId) ? Guid.NewGuid().ToString("N") : sessionId;
+        voiceSeq = 0;
+        voiceSegStartBytes = 0;
+        voiceLastSentBytes = 0;
+        voiceLastReqTick = Environment.TickCount;
+        voiceStopping = false;
+        voiceActiveHasUncommitted = false;
+        DeletePendingVoiceTail();
+        SyncListeningExpression(true);
+        PushCapsuleVoiceState("recording", "");
+        WritePetVoiceState(origin, true, "recording", "", cmdRev);
+        if (voiceTimer != null) voiceTimer.Start();
+        Render();
+        WriteStatus();
+    }
+    private void StopGlobalVoice(string origin, int cmdRev) {
+        if (String.IsNullOrEmpty(config.directory)) return;
+        if (voiceRecorder != null && voiceRecorder.IsRecording) {
+            voiceStopping = true;
+            string tailWavName = "pet-voice-" + Guid.NewGuid().ToString("N") + ".wav";
+            string tailWavPath = Path.Combine(config.directory, tailWavName);
+            int endBytes;
+            string err;
+            bool hasAudio = voiceRecorder.HasSpeechSince(voiceSegStartBytes);
+            bool saved = hasAudio && voiceRecorder.StopAndSnapshotRange(voiceSegStartBytes, tailWavPath, out endBytes, out err);
+            try { voiceRecorder.Dispose(); } catch { }
+            voiceRecorder = null;
+            remoteVoiceActive = false;
+            SyncListeningExpression(false);
+            if (!String.IsNullOrEmpty(activeVoiceId)) {
+                if (saved) voicePendingTailWav = tailWavName;
+                PushCapsuleVoiceState("transcribing", "");
+                WritePetVoiceState(origin, false, "transcribing", "", cmdRev);
+                Render();
+                WriteStatus();
+                return;
+            }
+            if (saved) {
+                DispatchGlobalVoiceRequest(tailWavName, true);
+                PushCapsuleVoiceState("transcribing", "");
+                WritePetVoiceState(origin, false, "transcribing", "", cmdRev);
+                if (voiceTimer != null) voiceTimer.Start();
+            } else {
+                voiceStopping = false;
+                if (voiceActiveHasUncommitted) PushCapsuleVoiceResult("", voiceSessionId, ++voiceSeq, true, sharedDraftText);
+                voiceActiveHasUncommitted = false;
+                if (voiceTimer != null) voiceTimer.Stop();
+                PushCapsuleVoiceState("idle", "");
+                WritePetVoiceState(origin, false, "idle", "", cmdRev);
+            }
+            Render();
+            WriteStatus();
+            return;
+        }
+        remoteVoiceActive = false;
+        SyncListeningExpression(false);
+        PushCapsuleVoiceState("idle", "");
+        WritePetVoiceState(origin, false, "idle", "", cmdRev);
+        Render();
+        WriteStatus();
+    }
+    private void ToggleLocalVoice() {
+        if (exitStarted >= 0 || String.IsNullOrEmpty(config.directory)) return;
+        if (voicePhase == "transcribing" || voiceStopping) return;
+        if (IsVoiceListeningActive()) StopGlobalVoice("pet", lastRemoteVoiceRev);
+        else StartGlobalVoice("pet", Guid.NewGuid().ToString("N"), lastRemoteVoiceRev);
+    }
+    private void OnGlobalVoiceTick(object sender, EventArgs e) {
+        if (exitStarted >= 0 || String.IsNullOrEmpty(config.directory)) {
+            if (voiceTimer != null) voiceTimer.Stop();
+            return;
+        }
+        if (!String.IsNullOrEmpty(activeVoiceId)) {
+            if (unchecked(Environment.TickCount - voiceRequestedTick) > 35000) {
+                CancelGlobalVoiceRecorder();
+                remoteVoiceActive = false;
+                SyncListeningExpression(false);
+                string timeoutMsg = IsEn() ? "Speech transcription timed out" : "语音转写超时";
+                PushCapsuleVoiceState("error", timeoutMsg);
+                WritePetVoiceState("pet", false, "error", timeoutMsg, lastRemoteVoiceRev);
+                Render();
+                return;
+            }
+            string resPath = Path.Combine(config.directory, "pet-voice-res.json");
+            if (File.Exists(resPath)) {
+                try {
+                    var res = PetFiles.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(resPath));
+                    if (res != null && res.ContainsKey("id") && Convert.ToString(res["id"]) == activeVoiceId) {
+                        activeVoiceId = "";
+                        bool ok = res.ContainsKey("ok") && Convert.ToBoolean(res["ok"]);
+                        bool commit = res.ContainsKey("commit") && Convert.ToBoolean(res["commit"]);
+                        string syncedDraft = res.ContainsKey("draft") ? Convert.ToString(res["draft"]) : null;
+                        if (ok) {
+                            string text = res.ContainsKey("text") ? Convert.ToString(res["text"]) : "";
+                            bool finalCommit = commit || (voiceStopping && String.IsNullOrEmpty(voicePendingTailWav));
+                            PushCapsuleVoiceResult(text, voiceSessionId, voiceSeq, finalCommit, syncedDraft);
+                            voiceActiveHasUncommitted = !finalCommit;
+                        } else if (commit || voiceStopping) {
+                            string err = res.ContainsKey("error") ? Convert.ToString(res["error"]) : "";
+                            CancelGlobalVoiceRecorder();
+                            remoteVoiceActive = false;
+                            SyncListeningExpression(false);
+                            PushCapsuleVoiceState("error", err);
+                            WritePetVoiceState("pet", false, "error", err, lastRemoteVoiceRev);
+                            Render();
+                            return;
+                        }
+                        if (voiceStopping) {
+                            if (!String.IsNullOrEmpty(voicePendingTailWav)) {
+                                string nextWav = voicePendingTailWav;
+                                voicePendingTailWav = "";
+                                DispatchGlobalVoiceRequest(nextWav, true);
+                                return;
+                            }
+                            voiceStopping = false;
+                            if (voiceTimer != null) voiceTimer.Stop();
+                            PushCapsuleVoiceState("idle", "");
+                            WritePetVoiceState("pet", false, "idle", "", lastRemoteVoiceRev);
+                            SyncListeningExpression(false);
+                            Render();
+                            return;
+                        }
+                    }
+                } catch { }
+            }
+            return;
+        }
+        if (voiceRecorder == null || !voiceRecorder.IsRecording) {
+            if (voiceStopping) {
+                voiceStopping = false;
+                if (voiceTimer != null) voiceTimer.Stop();
+                PushCapsuleVoiceState("idle", "");
+                WritePetVoiceState("pet", false, "idle", "", lastRemoteVoiceRev);
+                SyncListeningExpression(false);
+                Render();
+            }
+            return;
+        }
+        if (!voiceRecorder.HasSpeechSince(voiceSegStartBytes)) return;
+        int totalBytes = voiceRecorder.TotalBytes;
+        int silenceMs = unchecked(Environment.TickCount - voiceRecorder.LastSpeechTick);
+        int elapsedMs = unchecked(Environment.TickCount - voiceLastReqTick);
+        bool shouldCommit = silenceMs >= 850 || (totalBytes - voiceSegStartBytes) >= (16000 * 2 * 15);
+        bool shouldPartial = !shouldCommit && (totalBytes - voiceLastSentBytes) >= 16000 && elapsedMs >= 850;
+        if (!shouldCommit && !shouldPartial) return;
+        string wavName = "pet-voice-" + Guid.NewGuid().ToString("N") + ".wav";
+        string wavPath = Path.Combine(config.directory, wavName);
+        int endBytes;
+        string snapErr;
+        if (!voiceRecorder.SnapshotRange(voiceSegStartBytes, wavPath, out endBytes, out snapErr)) return;
+        if (shouldCommit) {
+            voiceSegStartBytes = endBytes;
+            voiceLastSentBytes = endBytes;
+            voiceActiveHasUncommitted = false;
+        } else {
+            voiceLastSentBytes = endBytes;
+            voiceActiveHasUncommitted = true;
+        }
+        DispatchGlobalVoiceRequest(wavName, shouldCommit);
     }
     private void SubmitInput(string text) {
         string clean=text==null ? "" : text.Replace("\r\n","\n").Trim();
         if(clean.Length==0)return;
         if(clean.Length>16000)clean=clean.Substring(0,16000);
+        PushCapsuleDraft("", lastRemoteDraftRev);
         submittedInputs.Add(new{id=Guid.NewGuid().ToString(),text=clean,at=DateTime.UtcNow.ToString("o")});
         while(submittedInputs.Count>32)submittedInputs.RemoveAt(0);
         PetFiles.WriteJson(Path.Combine(config.directory,"pet-inputs.json"),submittedInputs);
@@ -730,7 +1017,7 @@ internal sealed class DesktopPet : Form {
                 }else{
                     lastClickAt=clickTime;lastClickPoint=clickPoint;
                     if(cu)pendingClick=clickTime+SystemInformation.DoubleClickTime;
-                    else if(expressionName=="neutral" || expressionName=="happy"){
+                    else if(!IsVoiceListeningActive() && (expressionName=="neutral" || expressionName=="happy")){
                         expressionId="local-tap-"+clickTime;
                         TransitionExpression("happy",UtcMillis()+5500,true);
                         Render();
@@ -786,14 +1073,58 @@ internal sealed class DesktopPet : Form {
                     string nextName=expr.ContainsKey("name")?Convert.ToString(expr["name"]):"neutral";
                     string nextId=expr.ContainsKey("id")?Convert.ToString(expr["id"]):"";
                     long nextExp=expr.ContainsKey("expiresAt")?Convert.ToInt64(expr["expiresAt"]):0;
-                    if(nextName!="thinking"&&nextName!="idea"&&nextName!="happy"&&nextName!="confused"&&nextName!="working") nextName="neutral";
+                    if(nextName!="thinking"&&nextName!="idea"&&nextName!="happy"&&nextName!="confused"&&nextName!="working"&&nextName!="listening") nextName="neutral";
                     if(nextId!=lastRemoteExpressionId){
                         lastRemoteExpressionId=nextId;
                         expressionId=nextId;
                         if(nextExp>0 && UtcMillis()>=nextExp){ nextName="neutral"; nextExp=0; }
-                        bool shouldPop=nextName=="idea" || nextName=="happy" || nextName=="confused";
-                        TransitionExpression(nextName,nextExp,shouldPop);
-                        Render();
+                        remoteExpressionName=nextName;
+                        remoteExpressionExpiresUtc=nextExp;
+                        if(!IsVoiceListeningActive() || nextName=="listening"){
+                            bool shouldPop=nextName=="idea" || nextName=="happy" || nextName=="confused" || nextName=="listening";
+                            TransitionExpression(nextName,nextExp,shouldPop);
+                            Render();
+                        }
+                    }
+                }
+                if(data.ContainsKey("voice") && data["voice"] is Dictionary<string,object>){
+                    var v=(Dictionary<string,object>)data["voice"];
+                    int rev=v.ContainsKey("rev")?Convert.ToInt32(v["rev"]):0;
+                    if(rev>lastRemoteVoiceRev){
+                        lastRemoteVoiceRev=rev;
+                        bool nextActive=v.ContainsKey("active")&&Convert.ToBoolean(v["active"]);
+                        string nextPhase=v.ContainsKey("phase")?Convert.ToString(v["phase"]):(nextActive?"recording":"idle");
+                        string nextSid=v.ContainsKey("sessionId")?Convert.ToString(v["sessionId"]):"";
+                        string nextSrc=v.ContainsKey("source")?Convert.ToString(v["source"]):"";
+                        remoteVoiceActive=nextActive;
+                        if(nextActive){
+                            if(nextSrc=="pet-native" && (voiceRecorder==null || !voiceRecorder.IsRecording)){
+                                StartGlobalVoice("host",nextSid,rev);
+                            }else{
+                                SyncListeningExpression(true);
+                                PushCapsuleVoiceState("recording","");
+                                Render();
+                            }
+                        }else{
+                            if(voiceRecorder!=null && voiceRecorder.IsRecording){
+                                StopGlobalVoice("host",rev);
+                            }else{
+                                SyncListeningExpression(false);
+                                PushCapsuleVoiceState(nextPhase=="transcribing"?"transcribing":"idle","");
+                                Render();
+                            }
+                        }
+                    }
+                }
+                if(data.ContainsKey("draft") && data["draft"] is Dictionary<string,object>){
+                    var d=(Dictionary<string,object>)data["draft"];
+                    int rev=d.ContainsKey("rev")?Convert.ToInt32(d["rev"]):0;
+                    if(rev>lastRemoteDraftRev){
+                        lastRemoteDraftRev=rev;
+                        string nextDraft=d.ContainsKey("text")?Convert.ToString(d["text"]):"";
+                        string nextSrc=d.ContainsKey("source")?Convert.ToString(d["source"]):"";
+                        sharedDraftText=nextDraft??"";
+                        if(nextSrc!="pet")PushCapsuleDraft(sharedDraftText,rev);
                     }
                 }
             }
@@ -859,6 +1190,7 @@ internal sealed class DesktopPet : Form {
     private void BeginExit() {
         if (exitStarted>=0) return;
         exitStarted=clock.ElapsedMilliseconds; pressed=false; Capture=false;
+        CancelGlobalVoiceRecorder();
         if(dshMenu!=null)dshMenu.DismissImmediate();
         if(fallbackInput!=null)fallbackInput.Dismiss();
         stretchX.Target=1.08; stretchY.Target=0.88;
@@ -1262,6 +1594,109 @@ internal sealed class DesktopPet : Form {
                     g.FillPolygon(boltBrush,bolt);
                     g.DrawPolygon(boltPen,bolt);
                 }
+            } else if(exprName=="listening"){
+                if(drawFace && faceAlpha>0.01f){
+                    using(var faceBrush=new SolidBrush(faceFill))using(var creamBrush=new SolidBrush(eyeCream))
+                    using(var blushBrush=new SolidBrush(blush))using(var inkBrush=new SolidBrush(faceInk))
+                    using(var mouthPen=new Pen(faceInk,Math.Max(1.4f,strokeW*0.74f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                        g.FillRectangle(faceBrush,lCover);
+                        g.FillRectangle(faceBrush,rCover);
+                        float dy=-sr.Height*0.025f;
+                        var le=new RectangleF(lEye.X+lEye.Width*0.05f,lEye.Y+dy+lEye.Height*0.06f,lEye.Width*0.92f,lEye.Height*0.88f);
+                        var re=new RectangleF(rEye.X+rEye.Width*0.04f,rEye.Y+dy+rEye.Height*0.06f,rEye.Width*0.92f,rEye.Height*0.88f);
+                        g.FillEllipse(inkBrush,le);
+                        g.FillEllipse(inkBrush,re);
+                        g.FillEllipse(creamBrush,le.X+le.Width*0.50f,le.Y+le.Height*0.13f,le.Width*0.34f,le.Height*0.31f);
+                        g.FillEllipse(creamBrush,re.X+re.Width*0.50f,re.Y+re.Height*0.13f,re.Width*0.34f,re.Height*0.31f);
+                        g.FillEllipse(creamBrush,le.X+le.Width*0.24f,le.Y+le.Height*0.60f,le.Width*0.14f,le.Height*0.14f);
+                        g.FillEllipse(creamBrush,re.X+re.Width*0.24f,re.Y+re.Height*0.60f,re.Width*0.14f,re.Height*0.14f);
+                        g.FillEllipse(blushBrush,lEye.X-sr.Width*0.02f,lEye.Bottom-sr.Height*0.05f,lEye.Width*0.88f,sr.Height*0.09f);
+                        g.FillEllipse(blushBrush,rEye.X+rEye.Width*0.12f,rEye.Bottom-sr.Height*0.05f,rEye.Width*0.88f,sr.Height*0.09f);
+                        float mx=sr.X+sr.Width*0.388f, my=sr.Y+sr.Height*0.695f, mw=sr.Width*0.088f, mh=sr.Height*0.068f;
+                        g.DrawBezier(mouthPen,mx-mw*0.5f,my,mx-mw*0.20f,my+mh,mx+mw*0.20f,my+mh,mx+mw*0.5f,my);
+                    }
+                }
+                var micRed=WithAlpha(Color.FromArgb(255,239,68,68),badgeAlpha);
+                var micHalo=WithAlpha(Color.FromArgb(62,239,68,68),badgeAlpha);
+                float badgeR=Math.Min(uSize*0.44f,topPadding*0.33f);
+                float cy=Math.Max(badgeR+5f,by-uSize*0.06f);
+                float safeLeft=badgeR+6f, safeRight=Math.Max(safeLeft+1f,Width-badgeR-6f);
+                float mCx=Math.Max(safeLeft,Math.Min(safeRight,bx));
+
+                // Rising thought-bubble trail dots beneath main microphone bubble
+                using(var creamBrush=new SolidBrush(cream))using(var dotPen=new Pen(ink,Math.Max(1.2f,strokeW*0.66f))){
+                    float d1=uSize*0.145f, d2=uSize*0.095f;
+                    float gapY1=(float)(Math.Sin(t*3.8)*uSize*0.02);
+                    float gapY2=(float)(Math.Sin(t*3.8+1.1)*uSize*0.02);
+                    var dot1=new RectangleF(mCx-d1*0.62f,cy+badgeR+uSize*0.04f+gapY1,d1,d1);
+                    var dot2=new RectangleF(mCx-d2*1.12f,dot1.Bottom+uSize*0.04f+gapY2,d2,d2);
+                    if(dot2.Bottom<Height-2f){ g.FillEllipse(creamBrush,dot2); g.DrawEllipse(dotPen,dot2); }
+                    if(dot1.Bottom<Height-2f){ g.FillEllipse(creamBrush,dot1); g.DrawEllipse(dotPen,dot1); }
+                }
+
+                // Ambient rising mini vector bubbles flanking the microphone bubble (kept safely inside top canvas margin)
+                float[] miniSide=new float[]{-1.22f,1.26f};
+                float[] miniPhase=new float[]{0.0f,0.52f};
+                for(int b=0;b<miniSide.Length;b++){
+                    double cyc=(t*0.72+miniPhase[b])%1.0;
+                    float bAlpha=(float)Math.Sin(Math.PI*cyc)*badgeAlpha*0.88f;
+                    if(bAlpha>0.03f){
+                        float mr=Math.Max(2.0f,uSize*(0.068f+(b==1?0.015f:0f)));
+                        float mxPos=mCx+miniSide[b]*badgeR*(1.15f+(float)(cyc*0.18));
+                        float myStart=cy+badgeR*0.25f;
+                        float myEnd=Math.Max(mr+4f,cy-badgeR*0.92f);
+                        float myPos=myStart+(myEnd-myStart)*(float)EaseOutCubic(cyc);
+                        if(mxPos-mr>=3f && mxPos+mr<=Width-3f && myPos-mr>=3f){
+                            using(var bFill=new SolidBrush(WithAlpha(Color.FromArgb(255,253,252,248),bAlpha)))
+                            using(var bInk=new Pen(WithAlpha(Color.FromArgb(255,30,32,39),bAlpha),Math.Max(1.0f,strokeW*0.52f))){
+                                g.FillEllipse(bFill,mxPos-mr,myPos-mr,mr*2f,mr*2f);
+                                g.DrawEllipse(bInk,mxPos-mr,myPos-mr,mr*2f,mr*2f);
+                            }
+                        }
+                    }
+                }
+
+                // Animated vector sound-wave arcs flanking the bubble
+                for(int wv=0;wv<2;wv++){
+                    float pulse=(float)(0.40+0.60*Math.Max(0.0,Math.Sin(t*5.2-wv*1.15)));
+                    float wAlpha=badgeAlpha*pulse;
+                    if(wAlpha>0.04f){
+                        float wr=badgeR*(1.22f+wv*0.24f);
+                        if(mCx-wr>=3f && mCx+wr<=Width-3f && cy-wr>=3f){
+                            using(var wPen=new Pen(WithAlpha(Color.FromArgb(255,239,68,68),wAlpha),Math.Max(1.3f,strokeW*0.56f)){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                                g.DrawArc(wPen,mCx-wr,cy-wr,wr*2f,wr*2f,146f,68f);
+                                g.DrawArc(wPen,mCx-wr,cy-wr,wr*2f,wr*2f,-34f,68f);
+                            }
+                        }
+                    }
+                }
+
+                // Main bubble badge with crisp vector microphone icon
+                var badge=new RectangleF(mCx-badgeR,cy-badgeR,badgeR*2f,badgeR*2f);
+                using(var creamBrush=new SolidBrush(cream))using(var haloBrush=new SolidBrush(micHalo))
+                using(var inkPen=new Pen(ink,Math.Max(1.4f,strokeW*0.74f)){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
+                    g.FillEllipse(creamBrush,badge);
+                    float haloPulse=(float)(0.84+0.12*Math.Sin(t*5.2));
+                    float hr=badgeR*haloPulse;
+                    g.FillEllipse(haloBrush,mCx-hr,cy-hr,hr*2f,hr*2f);
+                    g.DrawEllipse(inkPen,badge);
+
+                    float mw=badgeR*0.52f, mh=badgeR*0.84f;
+                    var micCap=new RectangleF(mCx-mw*0.5f,cy-badgeR*0.56f,mw,mh);
+                    using(var capPath=RoundedRectPath(micCap,mw*0.48f))
+                    using(var micBrush=new SolidBrush(micRed))
+                    using(var micPen=new Pen(ink,Math.Max(1.2f,strokeW*0.54f)){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
+                        g.FillPath(micBrush,capPath);
+                        g.DrawPath(micPen,capPath);
+                        float cupW=badgeR*0.92f, cupH=badgeR*0.84f;
+                        var cupRect=new RectangleF(mCx-cupW*0.5f,micCap.Y+mh*0.24f,cupW,cupH);
+                        g.DrawArc(micPen,cupRect,10f,160f);
+                        float stemTop=cupRect.Bottom;
+                        float stemBot=cy+badgeR*0.66f;
+                        g.DrawLine(micPen,mCx,stemTop,mCx,stemBot);
+                        g.DrawLine(micPen,mCx-badgeR*0.30f,stemBot,mCx+badgeR*0.30f,stemBot);
+                    }
+                }
             }
         }finally{
             g.SmoothingMode=prevSmooth;
@@ -1294,6 +1729,8 @@ internal sealed class DesktopPet : Form {
     }
     protected override void Dispose(bool disposing) {
         if (disposing) {
+            CancelGlobalVoiceRecorder();
+            if(voiceTimer!=null){voiceTimer.Stop();voiceTimer.Dispose();voiceTimer=null;}
             if(bubble!=null){bubble.Dispose();bubble=null;}
             if(timer!=null){timer.Stop(); timer.Dispose();}
             if(surface!=null){surface.Dispose();surface=null;}if(painted!=null){painted.Dispose();painted=null;}

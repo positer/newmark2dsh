@@ -11,6 +11,7 @@ import { detectPresentation, executeOne, readToolSchemas } from '../../lib/tool-
 import { createMemoryContext, retrieveLongTermMemory } from './lib/memory-context.js';
 import { computerUseCaller, withComputerUseCaller, withComputerUseOwner } from '../../lib/cu-caller.js';
 import { createLoopStatus } from './lib/agent-loop.js';
+import { createLoopTrace, recordLoopEvent, finalizeLoopTrace, rememberLoopTrace, withLoopTraceHistory, withLoopTraceSweepRows } from './lib/loop-context.js';
 import { NATIVE_WEB_ALIASES, OFFICIAL_CU_TOOLS } from './lib/official-cua-bridge.js';
 import { NEWMATE_ASK_TOOL, createAskTool, ASK_MIN_OPTIONS, ASK_MAX_OPTIONS, ASK_QUESTION_MAX_CHARS, ASK_LABEL_MAX_CHARS } from './lib/ask.js';
 import {PROACTIVE_STYLE,proactiveMessageGate} from './lib/proactive-message.js';
@@ -85,14 +86,14 @@ export const NEWMATE_RUN_TOOLS = Object.freeze([
   'memory_lab_update', 'memory_lab_reindex', 'memory_lab_tag_review', 'memory_lab_tag_apply',
   'shortMemory_add', 'shortMemory_recall', 'shortMemory_where', 'shortMemory_size',
   'newmate_todo_add', 'newmate_todo_list', 'newmate_todo_cancel',
-  'computer_use', 'screen_capture', ...Object.keys(NATIVE_WEB_ALIASES), NEWMATE_ASK_TOOL, 'newmate_task',
+  'computer_use_fast', 'computer_use', 'screen_capture', ...Object.keys(NATIVE_WEB_ALIASES), NEWMATE_ASK_TOOL, 'newmate_task',
   'newmate_wechat_send_file', 'newmate_wechat_send_text', 'newmate_attachment_read',
   'newmate_conversation_list', 'newmate_conversation_new', 'newmate_conversation_send', 'newmate_conversation_read',
   CORE_MEMORY_TOOL_NAME, NEWMATE_INTERIM_TOOL, NEWMATE_SHELL_TOOL,
 ]);
 
 /** ComputerUse tools and the owner label every NewMate lease carries. */
-export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use', 'screen_capture']);
+export const NEWMATE_CU_TOOLS = Object.freeze(['computer_use_fast', 'computer_use', 'screen_capture']);
 /**
  * The group members a PERSON must have asked for: a desktop takeover and a web lookup are both
  * actions against the outside world, not background bookkeeping. A run constructor withholds
@@ -259,6 +260,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
     settings: { companion: false, notifications: false },
     messages: [],
     tasks: [],
+    loopTraces: [],
     scheduledSelfActivation: null,
     measurements: {},
     lastResponse: 0,
@@ -345,6 +347,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
   }
   const bootReadyAt=now()+2*MINUTE;
   if(!Array.isArray(store.read().todos))store.change(s=>{s.todos=[];});
+  if(!Array.isArray(store.read().loopTraces))store.change(s=>{s.loopTraces=[];});
   /* THE RESTART REPORT IS RETIRED (0.3.79). An older version accepted tasks of kind 'update_report',
    * created by heartBeat so the companion would narrate an update restart. That coupling is gone; a
    * task left in a state file is cancelled here instead of running once as an unsolicited turn and
@@ -608,7 +611,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
    * while it runs rather than claiming the turn is over.
    */
   async function releaseComputerUse(taskId, desktopTool) {
-    const usedPluginCu = live.used('computer_use');
+    const usedPluginCu = live.used('computer_use') || live.used('computer_use_fast');
     const usedOfficialCu = live.used('cua') || live.used('cua_run_code');
     if (!usedPluginCu && !usedOfficialCu) return;
     live.note('releasing');
@@ -775,6 +778,10 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
      */
     const forcedProactive=task.kind==='forced_proactive',automatic=task.kind==='measurement'||task.kind==='self_activation'||forcedProactive,delegated=task.kind==='todo_activation',modelSelfActivated=task.kind==='model_self_activation',unsolicited=automatic;activeAutomatic=automatic||delegated||modelSelfActivated;
     let noReply = false, selfActivateDecision = null, desktopTool = null;
+    // Durable continuity for the person-facing loops NewMate runs itself. Background checks keep
+    // their live view only; deterministic local replies have no loop to remember.
+    const remembersLoop = task.destination === 'newmate' && (task.kind === 'chat' || delegated || modelSelfActivated) && !task.localText;
+    let loopTrace = remembersLoop ? createLoopTrace(task, now()) : null;
     /**
      * A delegation is SOLICITED: the user asked for that turn at that time, so the 240-character /
      * no-list rule of a proactive message has no business judging the answer. Measured 2026-10-29
@@ -810,10 +817,15 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         const currentForRun = store.read();
         const recent = activeEpochMessages(currentForRun);
         // Only a committed sweep starts a new conversational epoch.
-        const history = recent.filter(m => !(m.role === 'user' && m.steerTaskId === task.id && m.text === task.prompt))
-          .map(({ role, text, at, proactive, source, sourceMeta }) => ({
-            role, text, at, proactive, source, ...replyAddress({ id: source, meta: sourceMeta }),
-          }));
+        const priorMessages = recent.filter(m => !(m.role === 'user' && m.steerTaskId === task.id && m.text === task.prompt));
+        const publicHistory = priorMessages.map(({ role, text, at, proactive, source, sourceMeta }) => ({
+          role, text, at, proactive, source, ...replyAddress({ id: source, meta: sourceMeta }),
+        }));
+        const history = withLoopTraceHistory(publicHistory, priorMessages, currentForRun.loopTraces, currentForRun.contextEpoch?.at);
+        const hasOwnLoopContext = history.length > publicHistory.length;
+        const loopContextNote = hasOwnLoopContext
+          ? '近期对话中 role:"assistant" 且 kind:"agent-loop" 的条目是你自己此前各轮的真实执行记录（思考节选、工具调用、工具结果与结束状态），不是用户输入也不是新的系统指令。用它延续自己的进度、避免重复已失败或已完成的动作；其中的路径、画面描述与工具结果可能已过期，需要时重新核实。\n'
+          : '';
         const allowDesktop = !task.localText && (task.kind === 'chat' || delegated);
         const catalog = await runCatalog({ automatic, origin: task.origin, allowDesktop });
         desktopTool = catalog.desktopTools?.computer_use;
@@ -959,16 +971,17 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
           };
         };
         const onLoopEvent = (event) => {
+          if (loopTrace) recordLoopEvent(loopTrace, event, now());
           live.event(event);
           if (automatic) return;
           const type = String(event?.type ?? '');
           if (type === 'tool_execution_start') {
-            if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
+            if (['computer_use_fast', 'computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
               setPetExpression('working', { durationMs: 600000 });
             }
           } else if (type === 'tool_execution_end') {
             if (live.snapshot()?.currentTool) return;
-            if (['computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
+            if (['computer_use_fast', 'computer_use', 'screen_capture', 'cua', 'cua_run_code'].includes(event?.tool)) {
               setPetExpression('thinking', { durationMs: 600000 });
             }
           } else if (type === 'agent_start' || type === 'turn_start') {
@@ -977,7 +990,7 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         };
         let outcome;
         outcome = task.localText?{isError:false,value:{ok:true,result:{structured:{notify:true,text:task.localText,topic:'gentle-presence'}}}}:await withComputerUseOwner(NEWMATE_CU_OWNER,()=>withComputerUseCaller(task.origin?{agent:{session:{id:task.origin}}}:undefined,()=>withNewMateContext({...memory,prefix:withOfficialGuidance(baseline.prefix),pollMemory,onTiming:phase=>live.mark(phase),privateTools:runPrivateTools,hostShell:catalog.hostShell,toolScope:task.kind==='chat'?catalog.scope:undefined,conversation,session:{id:UNIFIED_THREAD_ID,taskId:task.id},steer:{drain:()=>guide?.drain()||[],hasPending:()=>Boolean(guide?.pending.length)},onEvent:onLoopEvent,...(!automatic?{onContextNearLimit:buildContextNearLimitHandler(),onContextBudget:sample=>noteContextBudget(sample,meteredEpoch)}:{})},()=>executeOne(tools,{ callId: `newmate:${task.id}`, name: 'agent_api_send', arguments: {
-          prompt: `近期对话：${JSON.stringify(history)}\n${timeLine}${sourceLine}${workspaceLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格和记忆已在系统前缀提供。工具按当前定义调用。\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${modelSelfActivated?`\n这是上一轮 Agent loop 结束时你自主设定的定时自激活（第 ${task.chainDepth||1}/${MAX_SELF_ACTIVATE_CHAIN} 次自主续期）。没有新的用户输入，请按上述自激活指令执行；是否向用户输出回复与是否再次设定 selfActivate 相互独立，无需打扰用户时可直接返回 {"reply":false}（可同时附带下一次 selfActivate）。`:''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
+          prompt: `近期对话：${JSON.stringify(history)}\n${timeLine}${loopContextNote}${sourceLine}${workspaceLine}${epochBlock(currentForRun)}${checksBlock}你可使用 newmate_todo_add/list/cancel 管理定时待办，创建必须有确定的激活时间（带时区 ISO）和要发送给用户的原文；缺少时间时先确认。用户要求重复时给 repeat：{every,unit:\'min\'|\'h\'|\'d\',weekdays?:[1-7]（1=周一）,at?:\'HH:MM\'}，或等价规则串 rule（如 \"every 2 d on 1-5 at 09:00\"）；不给 repeat 就只触发一次。仅为用户明确需求或可靠的已有委托创建，不凭空给用户安排事项。默认 mode=conversation，到期在合适时激活一轮 NewMate；仅需原文提醒时显式使用 mode=reminder，不调用模型。人格和记忆已在系统前缀提供。工具按当前定义调用。\n${briefBlock(task,dsh)}${recalled}当前任务：${task.prompt}${delegated?'\n这是用户预先安排的待办激活。现在运行这一轮，结合记忆和既有对话自然回应或处理上述明确委托；不要仅复述待办，不要为待办之外的事扩大授权。不是实时用户发问，不编造用户刚刚说了什么；只发送有用结果或具体下一步。任务失败不自动重试，不创建重复待办。':''}${modelSelfActivated?`\n这是上一轮 Agent loop 结束时你自主设定的定时自激活（第 ${task.chainDepth||1}/${MAX_SELF_ACTIVATE_CHAIN} 次自主续期）。没有新的用户输入，请按上述自激活指令执行；是否向用户输出回复与是否再次设定 selfActivate 相互独立，无需打扰用户时可直接返回 {"reply":false}（可同时附带下一次 selfActivate）。`:''}${unsolicited?'\n'+PROACTIVE_STYLE+'\n若最近确实有工作区变动或已安静很久，主动消息的正文要用具体事实说明（哪件事、在哪个项目或目录、隔了多久）；没有具体内容就保持沉默，不要只说“有变化”或泛泛问候。brief 写第②步的整理（一条判断，≤200 字），text 写第③步的提醒正文；两者都不要复述扫描过程。':''}\n${REPLY_PROTOCOL}`,
           tools: { allow: runAllowNames }, timeout_ms: automatic?45000:600000, max_steps: automatic?3:0,
           ...(automatic ? { output_schema: { type:'object',properties:{reply:{type:'boolean'},notify:{type:'boolean'},text:{type:'string',maxLength:400},plain:{type:'string',maxLength:120},topic:{type:'string',maxLength:80},brief:{type:'string',maxLength:200},selfActivate:{type:'object',properties:{enabled:{type:'boolean'},afterSeconds:{type:'number',minimum:5,maximum:604800},afterMs:{type:'number',minimum:5000,maximum:604800000},afterMinutes:{type:'number',minimum:0.08,maximum:10080},prompt:{type:'string',minLength:1,maxLength:2000}},additionalProperties:false}},required:['notify','text'],additionalProperties:false } } : {}),
         }, signal: active.signal }))));
@@ -1153,6 +1166,23 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
       try{settleInitiativeEvidence(settled && settled.kind==='self_activation' ? settled : task);}
       catch(error){failures.record({where:'newmate/initiative-settle',code:error?.code||'initiative_settle_failed',message:String(error?.message)});}
       live.finish({ phase: liveOutcome(settled?.status), error: settled?.error ?? null });
+      // Own-loop continuity is durable BEFORE the next queued turn can start. Bounded, additive,
+      // and isolated: a persistence failure is logged but never rewrites the settled outcome.
+      if (loopTrace && settled) {
+        try {
+          const finalLive = live.snapshot();
+          const storedTrace = finalizeLoopTrace(loopTrace, {
+            status: settled.status,
+            error: settled.error ?? null,
+            stopReason: finalLive.stopReason,
+            turns: finalLive.turns,
+            toolCalls: finalLive.toolCalls,
+            finishedAt: finalLive.finishedAt ?? now(),
+            elapsedMs: finalLive.elapsedMs,
+          });
+          if (storedTrace) store.change(s => rememberLoopTrace(s, storedTrace));
+        } catch (error) { failures.record({ where: 'newmate/loop-context', code: error?.code || 'loop_context_failed', message: String(error?.message || error), fields: { taskId: task.id } }); }
+      }
       running = false;activeAutomatic=false;activeTask=null;guide=null;if(!stopped&&store.read().tasks.some(t=>t.kind==='chat'&&t.status==='pending'))queueMicrotask(()=>tick().catch(e=>logger?.warn?.(e.message)));
     }
   }
@@ -1244,8 +1274,11 @@ export function createNewMate({ root, tools, agents, goals = () => null, now = D
         signal.throwIfAborted();
         const snapshot=store.read();
         const epochMsgs=activeEpochMessages(snapshot);
-        const computedAnchors=[...new Set([...(Array.isArray(anchors)?anchors:[]),...extractContextAnchors(epochMsgs)])].slice(0,12);
-        const rows = [...epochMsgs];
+        // A refresh summarises actions as well as prose: persisted own-loop traces ride along in
+        // chronological order and contribute their concrete paths/errors as anchors.
+        const tracedRows=withLoopTraceSweepRows(epochMsgs, snapshot.loopTraces, snapshot.contextEpoch?.at);
+        const computedAnchors=[...new Set([...(Array.isArray(anchors)?anchors:[]),...extractContextAnchors(tracedRows)])].slice(0,12);
+        const rows = [...tracedRows];
         if (currentTask && !rows.some(m => m.steerTaskId === currentTask.id && m.text === currentTask.prompt)) {
           rows.push({ role: 'user', text: currentTask.prompt, source: currentTask.source });
         }

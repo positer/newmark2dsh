@@ -1,5 +1,5 @@
-// The public registry gets only the virtual definition. NewMate has its own vision
-// adapter and calls the shared executor directly, avoiding a second attachment.
+// The public registry gets `computer_use_fast` (virtual + real desktop modes via parameter).
+// NewMate has its own vision adapter and calls the shared executor directly, avoiding a second attachment.
 export function publicDesktopTool(virtualTool, ctx) {
   return {
     ...virtualTool,

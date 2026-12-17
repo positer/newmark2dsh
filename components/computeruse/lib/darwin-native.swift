@@ -135,7 +135,12 @@ final class CuBorder: NSView {
             if depth>8 || elements.count>=160 || Date().timeIntervalSince(started)>0.25 {truncated=true;return}
             if seen.contains(where:{CFEqual($0,element)}){return};seen.append(element)
             let id="ax:\(epoch):\(elements.count)",secure=axSecure(element);var item:[String:Any]=["target_id":id,"role":axAttribute(element,kAXRoleAttribute) as? String ?? "","depth":depth,"actions":axActions(element),"secure":secure]
-            if !secure {for name in [kAXTitleAttribute,kAXDescriptionAttribute] {if let text=axAttribute(element,name) as? String {item[name==kAXTitleAttribute ? "title":"description"]=String(text.prefix(160))}}}
+            if !secure {
+                for name in [kAXTitleAttribute,kAXDescriptionAttribute] {if let text=axAttribute(element,name) as? String {item[name==kAXTitleAttribute ? "title":"description"]=String(text.prefix(160))}}
+                if let subrole=axAttribute(element,kAXSubroleAttribute) as? String,!subrole.isEmpty {item["subrole"]=subrole}
+                var writable:DarwinBoolean=false;if AXUIElementIsAttributeSettable(element,kAXValueAttribute as CFString,&writable) == .success {item["value_writable"]=writable.boolValue}
+                if let selected=axAttribute(element,kAXSelectedAttribute) as? Bool {item["selected"]=selected}
+            }
             if let enabled=axAttribute(element,kAXEnabledAttribute) as? Bool {item["enabled"]=enabled}
             if let rect=axRect(element){item["bounds"]=["x":rect.minX,"y":rect.minY,"width":rect.width,"height":rect.height]}
             elements.append(item);axTargets[id]=AXTarget(element:element,window:window,pid:pid,handle:handle,owner:request["ownerId"] as? String ?? "",at:started)

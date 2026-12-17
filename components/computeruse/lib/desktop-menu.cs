@@ -1,14 +1,306 @@
-// Floating buttonless capsule input host (WebView2 primary + WinForms fallback).
+// Floating capsule input host (WebView2 primary + WinForms fallback) with native Windows voice capture.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+
+internal sealed class PetVoiceRecorder : IDisposable {
+    private const int WAVE_MAPPER = -1;
+    private const int CALLBACK_EVENT = 0x50000;
+    private const int WHDR_DONE = 0x1;
+    private const int MAX_PCM_BYTES = 16000 * 2 * 120; // 120s @ 16kHz 16-bit mono
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WAVEFORMATEX {
+        public ushort wFormatTag;
+        public ushort nChannels;
+        public uint nSamplesPerSec;
+        public uint nAvgBytesPerSec;
+        public ushort nBlockAlign;
+        public ushort wBitsPerSample;
+        public ushort cbSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WAVEHDR {
+        public IntPtr lpData;
+        public uint dwBufferLength;
+        public uint dwBytesRecorded;
+        public IntPtr dwUser;
+        public uint dwFlags;
+        public uint dwLoops;
+        public IntPtr lpNext;
+        public IntPtr reserved;
+    }
+
+    [DllImport("winmm.dll")]
+    private static extern int waveInGetNumDevs();
+    [DllImport("winmm.dll")]
+    private static extern int waveInOpen(out IntPtr phwi, int uDeviceID, ref WAVEFORMATEX lpFormat, IntPtr dwCallback, IntPtr dwInstance, int fdwOpen);
+    [DllImport("winmm.dll")]
+    private static extern int waveInPrepareHeader(IntPtr hwi, IntPtr pwh, int cbwh);
+    [DllImport("winmm.dll")]
+    private static extern int waveInUnprepareHeader(IntPtr hwi, IntPtr pwh, int cbwh);
+    [DllImport("winmm.dll")]
+    private static extern int waveInAddBuffer(IntPtr hwi, IntPtr pwh, int cbwh);
+    [DllImport("winmm.dll")]
+    private static extern int waveInStart(IntPtr hwi);
+    [DllImport("winmm.dll")]
+    private static extern int waveInStop(IntPtr hwi);
+    [DllImport("winmm.dll")]
+    private static extern int waveInReset(IntPtr hwi);
+    [DllImport("winmm.dll")]
+    private static extern int waveInClose(IntPtr hwi);
+
+    private readonly object sync = new object();
+    private IntPtr hWaveIn = IntPtr.Zero;
+    private AutoResetEvent dataEvent;
+    private Thread pumpThread;
+    private volatile bool recording;
+    private MemoryStream pcm;
+    private byte[][] buffers;
+    private GCHandle[] dataPins;
+    private GCHandle[] hdrPins;
+    private WAVEHDR[] hdrs;
+    private int lastSpeechTick;
+    private int lastSpeechByte;
+
+    internal bool IsRecording { get { return recording; } }
+    internal int TotalBytes { get { lock (sync) { return pcm != null ? (int)pcm.Length : 0; } } }
+    internal int LastSpeechTick { get { lock (sync) { return lastSpeechTick; } } }
+    internal bool HasSpeechSince(int byteOffset) {
+        lock (sync) {
+            return pcm != null && lastSpeechByte > byteOffset && ((int)pcm.Length - byteOffset) >= 1600;
+        }
+    }
+
+    internal bool Start(out string error) {
+        error = "";
+        if (waveInGetNumDevs() <= 0) {
+            error = "No microphone device found";
+            return false;
+        }
+        WAVEFORMATEX fmt = new WAVEFORMATEX();
+        fmt.wFormatTag = 1; // PCM
+        fmt.nChannels = 1;
+        fmt.nSamplesPerSec = 16000;
+        fmt.nAvgBytesPerSec = 32000;
+        fmt.nBlockAlign = 2;
+        fmt.wBitsPerSample = 16;
+        fmt.cbSize = 0;
+
+        dataEvent = new AutoResetEvent(false);
+        IntPtr handle;
+        int rc = waveInOpen(out handle, WAVE_MAPPER, ref fmt, dataEvent.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, CALLBACK_EVENT);
+        if (rc != 0 || handle == IntPtr.Zero) {
+            dataEvent.Close();
+            dataEvent = null;
+            error = "waveInOpen failed (" + rc + ")";
+            return false;
+        }
+        hWaveIn = handle;
+        pcm = new MemoryStream();
+        lastSpeechTick = Environment.TickCount;
+        lastSpeechByte = 0;
+        int count = 4;
+        int bufBytes = 3200; // 100ms
+        buffers = new byte[count][];
+        dataPins = new GCHandle[count];
+        hdrPins = new GCHandle[count];
+        hdrs = new WAVEHDR[count];
+        int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+
+        try {
+            for (int i = 0; i < count; i++) {
+                buffers[i] = new byte[bufBytes];
+                dataPins[i] = GCHandle.Alloc(buffers[i], GCHandleType.Pinned);
+                hdrs[i] = new WAVEHDR();
+                hdrs[i].lpData = dataPins[i].AddrOfPinnedObject();
+                hdrs[i].dwBufferLength = (uint)bufBytes;
+                hdrPins[i] = GCHandle.Alloc(hdrs[i], GCHandleType.Pinned);
+                int prc = waveInPrepareHeader(hWaveIn, hdrPins[i].AddrOfPinnedObject(), hdrSize);
+                if (prc != 0) throw new InvalidOperationException("waveInPrepareHeader failed (" + prc + ")");
+                int arc = waveInAddBuffer(hWaveIn, hdrPins[i].AddrOfPinnedObject(), hdrSize);
+                if (arc != 0) throw new InvalidOperationException("waveInAddBuffer failed (" + arc + ")");
+            }
+            recording = true;
+            pumpThread = new Thread(PumpLoop);
+            pumpThread.IsBackground = true;
+            pumpThread.Start();
+            int src = waveInStart(hWaveIn);
+            if (src != 0) throw new InvalidOperationException("waveInStart failed (" + src + ")");
+            return true;
+        } catch (Exception ex) {
+            error = ex.Message;
+            Cleanup();
+            return false;
+        }
+    }
+
+    private void PumpLoop() {
+        int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+        while (recording) {
+            dataEvent.WaitOne(120);
+            if (!recording) break;
+            DrainDoneBuffers(true, hdrSize);
+        }
+    }
+
+    private void DrainDoneBuffers(bool requeue, int hdrSize) {
+        if (hdrPins == null) return;
+        for (int i = 0; i < hdrPins.Length; i++) {
+            if (!hdrPins[i].IsAllocated) continue;
+            IntPtr ptr = hdrPins[i].AddrOfPinnedObject();
+            WAVEHDR cur = (WAVEHDR)Marshal.PtrToStructure(ptr, typeof(WAVEHDR));
+            if ((cur.dwFlags & WHDR_DONE) == 0) continue;
+            if (cur.dwBytesRecorded > 0) {
+                int recorded = (int)cur.dwBytesRecorded;
+                double sumSq = 0;
+                int sampleCount = recorded / 2;
+                for (int b = 0; b + 1 < recorded; b += 2) {
+                    short s = (short)(buffers[i][b] | (buffers[i][b + 1] << 8));
+                    double norm = s / 32768.0;
+                    sumSq += norm * norm;
+                }
+                double rms = sampleCount > 0 ? Math.Sqrt(sumSq / sampleCount) : 0;
+                lock (sync) {
+                    int allowed = Math.Max(0, MAX_PCM_BYTES - (int)pcm.Length);
+                    int take = Math.Min(recorded, allowed);
+                    if (take > 0) pcm.Write(buffers[i], 0, take);
+                    if (rms > 0.012) {
+                        lastSpeechTick = Environment.TickCount;
+                        lastSpeechByte = (int)pcm.Length;
+                    }
+                }
+            }
+            if (requeue && recording && hWaveIn != IntPtr.Zero) {
+                cur.dwFlags &= ~(uint)WHDR_DONE;
+                cur.dwBytesRecorded = 0;
+                Marshal.StructureToPtr(cur, ptr, false);
+                waveInAddBuffer(hWaveIn, ptr, hdrSize);
+            }
+        }
+    }
+
+    private static void WriteCanonicalWave(byte[] audioBytes, string wavPath) {
+        using (var fs = new FileStream(wavPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var bw = new BinaryWriter(fs)) {
+            bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+            bw.Write((uint)(36 + audioBytes.Length));
+            bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+            bw.Write(Encoding.ASCII.GetBytes("fmt "));
+            bw.Write((uint)16);
+            bw.Write((ushort)1);
+            bw.Write((ushort)1);
+            bw.Write((uint)16000);
+            bw.Write((uint)32000);
+            bw.Write((ushort)2);
+            bw.Write((ushort)16);
+            bw.Write(Encoding.ASCII.GetBytes("data"));
+            bw.Write((uint)audioBytes.Length);
+            bw.Write(audioBytes);
+        }
+    }
+
+    internal bool SnapshotRange(int startByteOffset, string wavPath, out int endBytes, out string error) {
+        error = "";
+        endBytes = startByteOffset;
+        byte[] slice;
+        lock (sync) {
+            if (pcm == null) { error = "Recorder unavailable"; return false; }
+            int total = (int)pcm.Length;
+            int clampedStart = Math.Max(0, Math.Min(startByteOffset, total));
+            clampedStart &= ~1;
+            int count = (total - clampedStart) & ~1;
+            if (count < 1600) {
+                error = "Recording too short or empty";
+                return false;
+            }
+            byte[] full = pcm.GetBuffer();
+            slice = new byte[count];
+            Buffer.BlockCopy(full, clampedStart, slice, 0, count);
+            endBytes = clampedStart + count;
+        }
+        WriteCanonicalWave(slice, wavPath);
+        return true;
+    }
+
+    internal bool StopAndSnapshotRange(int startByteOffset, string wavPath, out int endBytes, out string error) {
+        error = "";
+        recording = false;
+        try { if (dataEvent != null) dataEvent.Set(); } catch { }
+        if (hWaveIn != IntPtr.Zero) {
+            try { waveInStop(hWaveIn); } catch { }
+            try { waveInReset(hWaveIn); } catch { }
+        }
+        if (pumpThread != null) {
+            try { pumpThread.Join(500); } catch { }
+            pumpThread = null;
+        }
+        DrainDoneBuffers(false, Marshal.SizeOf(typeof(WAVEHDR)));
+        bool ok = SnapshotRange(startByteOffset, wavPath, out endBytes, out error);
+        Cleanup();
+        return ok;
+    }
+
+    internal bool StopAndSave(string wavPath, out string error) {
+        int unusedEnd;
+        return StopAndSnapshotRange(0, wavPath, out unusedEnd, out error);
+    }
+
+    private void Cleanup() {
+        recording = false;
+        int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+        if (hWaveIn != IntPtr.Zero) {
+            if (hdrPins != null) {
+                for (int i = 0; i < hdrPins.Length; i++) {
+                    if (hdrPins[i].IsAllocated) {
+                        try { waveInUnprepareHeader(hWaveIn, hdrPins[i].AddrOfPinnedObject(), hdrSize); } catch { }
+                    }
+                }
+            }
+            try { waveInClose(hWaveIn); } catch { }
+            hWaveIn = IntPtr.Zero;
+        }
+        if (hdrPins != null) {
+            for (int i = 0; i < hdrPins.Length; i++) {
+                if (hdrPins[i].IsAllocated) hdrPins[i].Free();
+            }
+            hdrPins = null;
+        }
+        if (dataPins != null) {
+            for (int i = 0; i < dataPins.Length; i++) {
+                if (dataPins[i].IsAllocated) dataPins[i].Free();
+            }
+            dataPins = null;
+        }
+        if (dataEvent != null) {
+            try { dataEvent.Close(); } catch { }
+            dataEvent = null;
+        }
+        if (pcm != null) {
+            try { pcm.Dispose(); } catch { }
+            pcm = null;
+        }
+    }
+
+    public void Dispose() {
+        if (recording) {
+            try { if (dataEvent != null) dataEvent.Set(); } catch { }
+            if (hWaveIn != IntPtr.Zero) { try { waveInReset(hWaveIn); } catch { } }
+            if (pumpThread != null) { try { pumpThread.Join(300); } catch { } pumpThread = null; }
+        }
+        Cleanup();
+    }
+}
 
 internal sealed class DshPetMenu : Form {
     private readonly PetConfig config;
@@ -16,9 +308,15 @@ internal sealed class DshPetMenu : Form {
     private readonly Action changed;
     private readonly Action<Point> failed;
     private readonly Action<string> submit;
+    private readonly Action voiceToggle;
+    private readonly Action<string> draftChanged;
     private readonly WebView2 web = new WebView2();
-    private readonly Timer timer = new Timer();
-    private readonly Timer animTimer = new Timer();
+    private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    private readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer();
+    private string currentVoicePhase = "idle";
+    private string currentVoiceDetail = "";
+    private string currentDraftText = "";
+    private int currentDraftRev = -1;
     private Task initialize;
     private Point anchor;
     private Rectangle petBounds;
@@ -46,12 +344,14 @@ internal sealed class DshPetMenu : Form {
     internal bool Open { get { return Visible && animMode != 2 && (Opacity > 0 || animMode == 1); } }
     internal bool Ready { get { return documentReady && !loading; } }
 
-    internal DshPetMenu(PetConfig config, Action<double> choose, Action changed, Action<Point> failed, Action<string> submit = null) {
+    internal DshPetMenu(PetConfig config, Action<double> choose, Action changed, Action<Point> failed, Action<string> submit = null, Action voiceToggle = null, Action<string> draftChanged = null) {
         this.config = config;
         this.choose = choose;
         this.changed = changed;
         this.failed = failed;
         this.submit = submit;
+        this.voiceToggle = voiceToggle;
+        this.draftChanged = draftChanged;
         Text = "NewMate · 快捷输入";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -119,10 +419,18 @@ internal sealed class DshPetMenu : Form {
                 var message = PetFiles.Json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
                 string kind = Convert.ToString(message["kind"]);
                 if (kind == "close") { Dismiss(); return; }
+                if (kind == "voice-toggle") { if (voiceToggle != null) voiceToggle(); return; }
+                if (kind == "draft") {
+                    string rawDraft = message.ContainsKey("text") ? Convert.ToString(message["text"]) : "";
+                    currentDraftText = rawDraft == null ? "" : rawDraft.Replace("\r\n", "\n");
+                    if (draftChanged != null) draftChanged(currentDraftText);
+                    return;
+                }
                 if (kind == "submit") {
                     string raw = message.ContainsKey("text") ? Convert.ToString(message["text"]) : "";
                     string trimmed = raw == null ? "" : raw.Replace("\r\n", "\n").Trim();
                     if (trimmed.Length > 16000) trimmed = trimmed.Substring(0, 16000);
+                    currentDraftText = "";
                     Dismiss();
                     if (trimmed.Length > 0 && submit != null) submit(trimmed);
                     return;
@@ -154,6 +462,7 @@ internal sealed class DshPetMenu : Form {
                     loading = false;
                     documentReady = true;
                     Error = "";
+                    SyncDocumentState();
                     changed();
                     if (!Visible) return;
                     if (pendingOpen) {
@@ -213,6 +522,7 @@ internal sealed class DshPetMenu : Form {
         web.Focus();
         if (web.CoreWebView2 != null) {
             try { web.CoreWebView2.ExecuteScriptAsync("window.newmateOpen && window.newmateOpen()"); } catch { }
+            SyncDocumentState();
         }
         changed();
     }
@@ -343,6 +653,57 @@ internal sealed class DshPetMenu : Form {
 
     internal void UpdateScale(double value) { }
 
+    private async void SyncDocumentState() {
+        if (!documentReady || web.CoreWebView2 == null) return;
+        try {
+            if (!String.IsNullOrEmpty(currentDraftText) || currentDraftRev > 0) {
+                await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetDraft && window.newmateSetDraft(" + PetFiles.Json.Serialize(currentDraftText) + ")");
+            }
+            if (currentVoicePhase != "idle" || !String.IsNullOrEmpty(currentVoiceDetail)) {
+                await web.CoreWebView2.ExecuteScriptAsync("window.newmateVoiceState && window.newmateVoiceState(" + PetFiles.Json.Serialize(currentVoicePhase) + "," + PetFiles.Json.Serialize(currentVoiceDetail) + ")");
+            }
+        } catch { }
+    }
+
+    internal async void SetSharedDraft(string text, int rev) {
+        string next = text == null ? "" : text;
+        if (rev >= 0 && rev < currentDraftRev) return;
+        if (rev >= 0) currentDraftRev = rev;
+        if (string.Equals(currentDraftText, next, StringComparison.Ordinal)) return;
+        currentDraftText = next;
+        if (documentReady && web.CoreWebView2 != null) {
+            try {
+                await web.CoreWebView2.ExecuteScriptAsync("window.newmateSetDraft && window.newmateSetDraft(" + PetFiles.Json.Serialize(next) + ")");
+            } catch { }
+        }
+    }
+
+    internal async void SetExternalVoiceState(string phase, string detail) {
+        string nextPhase = String.IsNullOrEmpty(phase) ? "idle" : phase;
+        string nextDetail = detail ?? "";
+        currentVoicePhase = nextPhase;
+        currentVoiceDetail = nextDetail;
+        if (documentReady && web.CoreWebView2 != null) {
+            try {
+                string pJson = PetFiles.Json.Serialize(nextPhase);
+                string dJson = PetFiles.Json.Serialize(nextDetail);
+                await web.CoreWebView2.ExecuteScriptAsync("window.newmateVoiceState && window.newmateVoiceState(" + pJson + "," + dJson + ")");
+            } catch { }
+        }
+    }
+
+    internal async void PushVoiceResult(string text, string sessionId, int seq, bool commit, string syncedDraft) {
+        if (syncedDraft != null) currentDraftText = syncedDraft;
+        if (documentReady && web.CoreWebView2 != null) {
+            try {
+                string meta = "{\"sessionId\":" + PetFiles.Json.Serialize(sessionId ?? "")
+                    + ",\"seq\":" + seq
+                    + ",\"commit\":" + (commit ? "true" : "false") + "}";
+                await web.CoreWebView2.ExecuteScriptAsync("window.newmateVoiceResult && window.newmateVoiceResult(" + PetFiles.Json.Serialize(text ?? "") + "," + meta + ")");
+            } catch { }
+        }
+    }
+
     internal void Dismiss() {
         if (closed) return;
         loading = false;
@@ -382,9 +743,14 @@ internal sealed class DshPetMenu : Form {
 
 internal sealed class NativeCapsuleInput : Form {
     private readonly TextBox box = new TextBox();
-    private readonly Timer animTimer = new Timer();
+    private readonly Button voiceBtn = new Button();
+    private readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer();
     private readonly Action<string> submit;
     private readonly Action changed;
+    private readonly Action voiceToggle;
+    private readonly Action<string> draftChanged;
+    private bool suppressDraftEvent = false;
+    private string currentVoicePhase = "idle";
     private bool darkTheme = true;
     private string petLocale = "zh";
     private bool closed;
@@ -397,17 +763,27 @@ internal sealed class NativeCapsuleInput : Form {
     internal int LastDismissTick = unchecked(Environment.TickCount - 10000);
     internal bool Open { get { return Visible && animMode != 2 && (Opacity > 0 || animMode == 1); } }
 
-    internal NativeCapsuleInput(Action<string> submit, Action changed) {
+    internal NativeCapsuleInput(Action<string> submit, Action changed, string directory = "", Action voiceToggle = null, Action<string> draftChanged = null) {
         this.submit = submit;
         this.changed = changed;
+        this.voiceToggle = voiceToggle;
+        this.draftChanged = draftChanged;
         Text = "NewMate · 快捷输入";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        Size = new Size(320, 46);
-        Padding = new Padding(16, 11, 16, 11);
+        Size = new Size(340, 46);
+        Padding = new Padding(16, 11, 12, 11);
         Opacity = 0;
+        voiceBtn.FlatStyle = FlatStyle.Flat;
+        voiceBtn.FlatAppearance.BorderSize = 0;
+        voiceBtn.Width = 28;
+        voiceBtn.Dock = DockStyle.Right;
+        voiceBtn.Text = "🎤";
+        voiceBtn.Cursor = Cursors.Hand;
+        voiceBtn.TabStop = false;
+        voiceBtn.Click += delegate { if (this.voiceToggle != null) this.voiceToggle(); };
         box.BorderStyle = BorderStyle.None;
         box.Multiline = true;
         box.AcceptsReturn = true;
@@ -415,14 +791,45 @@ internal sealed class NativeCapsuleInput : Form {
         box.Dock = DockStyle.Fill;
         box.Font = new Font("Microsoft YaHei UI", 10f);
         box.KeyDown += OnBoxKeyDown;
-        box.TextChanged += delegate { ResizeToContent(); };
+        box.TextChanged += delegate {
+            ResizeToContent();
+            if (!suppressDraftEvent && this.draftChanged != null) this.draftChanged((box.Text ?? "").Replace("\r\n", "\n"));
+        };
         Controls.Add(box);
+        Controls.Add(voiceBtn);
         Paint += OnPaintCapsule;
         Deactivate += delegate { if (Visible && animMode != 2) Dismiss(); };
         FormClosing += delegate(object s, FormClosingEventArgs e) { if (!closed) { e.Cancel = true; Hide(); } };
         animTimer.Interval = 15;
         animTimer.Tick += OnAnimTick;
         ApplyTheme(true);
+    }
+
+    internal void SetExternalVoiceState(string phase, string detail) {
+        currentVoicePhase = String.IsNullOrEmpty(phase) ? "idle" : phase;
+        if (currentVoicePhase == "recording") {
+            voiceBtn.Text = "⏹";
+            voiceBtn.Enabled = true;
+        } else if (currentVoicePhase == "transcribing") {
+            voiceBtn.Text = "…";
+            voiceBtn.Enabled = false;
+        } else {
+            voiceBtn.Text = "🎤";
+            voiceBtn.Enabled = true;
+        }
+    }
+
+    internal void SetSharedDraft(string text) {
+        string next = (text ?? "").Replace("\n", "\r\n");
+        if (string.Equals(box.Text ?? "", next, StringComparison.Ordinal)) return;
+        suppressDraftEvent = true;
+        try {
+            box.Text = next;
+            box.SelectionStart = next.Length;
+        } finally {
+            suppressDraftEvent = false;
+        }
+        ResizeToContent();
     }
 
     internal void SetLocale(string locale) {
@@ -438,6 +845,8 @@ internal sealed class NativeCapsuleInput : Form {
         ForeColor = dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(17, 24, 39);
         box.BackColor = BackColor;
         box.ForeColor = ForeColor;
+        voiceBtn.BackColor = BackColor;
+        voiceBtn.ForeColor = ForeColor;
         Invalidate();
     }
 
@@ -555,7 +964,7 @@ internal sealed class NativeCapsuleInput : Form {
 
     protected override void Dispose(bool disposing) {
         closed = true;
-        if (disposing) { animTimer.Stop(); animTimer.Dispose(); box.Dispose(); }
+        if (disposing) { animTimer.Stop(); animTimer.Dispose(); box.Dispose(); voiceBtn.Dispose(); }
         base.Dispose(disposing);
     }
 }

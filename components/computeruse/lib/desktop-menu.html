@@ -104,11 +104,56 @@
     color: var(--dsw-alias-label-tertiary, var(--cap-placeholder));
     opacity: 1;
   }
+  .capsule-voice {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    margin: 0;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: var(--dsw-alias-label-secondary, var(--cap-placeholder));
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .capsule-voice:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+    color: var(--dsw-alias-label-primary, var(--cap-fg));
+  }
+  [data-theme="light"] .capsule-voice:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
+  }
+  .capsule-voice.recording {
+    color: rgb(239, 68, 68);
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.14);
+  }
+  .capsule-voice.transcribing {
+    opacity: 0.55;
+    cursor: wait;
+  }
+  .capsule-voice:focus-visible {
+    outline: 2px solid var(--dsw-alias-brand-primary, var(--cap-accent));
+    outline-offset: 1px;
+  }
 </style>
 </head><body>
 <div class="capsule-shell" data-newmate-capsule>
   <span class="capsule-dot" aria-hidden="true"></span>
   <textarea id="capsule-input" class="capsule-input" rows="1" spellcheck="false" autocomplete="off" aria-label="快捷向 NewMate 发送消息" placeholder="和 NewMate 说点什么…"></textarea>
+  <button id="capsule-voice" type="button" class="capsule-voice" aria-label="语音输入" title="语音输入" aria-pressed="false">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+      <path d="M5 10a7 7 0 0 0 14 0"></path>
+      <line x1="12" y1="17" x2="12" y2="22"></line>
+      <line x1="8" y1="22" x2="16" y2="22"></line>
+    </svg>
+  </button>
 </div>
 <script nonce="__NEWMATE_NONCE__">
 (() => {
@@ -135,17 +180,56 @@
 
   const shell = document.querySelector('[data-newmate-capsule]');
   const input = document.getElementById('capsule-input');
+  const voiceBtn = document.getElementById('capsule-voice');
   let composing = false;
   let last = '';
+  let voicePhase = 'idle';
+  let currentLoc = 'zh';
+  let draftTimer = null;
+  let lastDraftSent = '';
+  let voiceOverlay = { sessionId: '', lastSeq: -1, start: 0, len: 0, lastText: '' };
+
+  const resetVoiceOverlay = () => {
+    voiceOverlay = { sessionId: '', lastSeq: -1, start: 0, len: 0, lastText: '' };
+  };
+  const scheduleDraftSync = () => {
+    if (composing) return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      draftTimer = null;
+      const val = String(input.value || '');
+      if (val !== lastDraftSent) {
+        lastDraftSent = val;
+        send({ kind: 'draft', text: val });
+      }
+    }, 120);
+  };
 
   const applyTheme = dark => {
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
   };
   applyTheme(snapshot && typeof snapshot.dark === 'boolean' ? snapshot.dark : !document.documentElement.classList.contains('light'));
 
+  const syncVoiceBtn = () => {
+    if (!voiceBtn) return;
+    const en = currentLoc === 'en';
+    voiceBtn.classList.toggle('recording', voicePhase === 'recording');
+    voiceBtn.classList.toggle('transcribing', voicePhase === 'transcribing');
+    voiceBtn.disabled = voicePhase === 'transcribing';
+    voiceBtn.setAttribute('aria-pressed', voicePhase === 'recording' ? 'true' : 'false');
+    const label = voicePhase === 'recording'
+      ? (en ? 'Stop voice input' : '停止语音输入')
+      : voicePhase === 'transcribing'
+        ? (en ? 'Transcribing...' : '转写中…')
+        : (en ? 'Voice input' : '语音输入');
+    voiceBtn.setAttribute('aria-label', label);
+    voiceBtn.setAttribute('title', label);
+  };
+
   const resolveLoc = raw => (typeof raw === 'string' && raw.trim().toLowerCase().startsWith('en')) ? 'en' : 'zh';
   const applyLocale = raw => {
     const loc = resolveLoc(raw);
+    currentLoc = loc;
     document.documentElement.setAttribute('lang', loc);
     if (loc === 'en') {
       input.placeholder = 'Say something to NewMate...';
@@ -154,6 +238,7 @@
       input.placeholder = '和 NewMate 说点什么…';
       input.setAttribute('aria-label', '快捷向 NewMate 发送消息');
     }
+    syncVoiceBtn();
   };
   applyLocale((snapshot && (snapshot.locale || (snapshot.htmlAttributes && snapshot.htmlAttributes.lang))) || document.documentElement.getAttribute('lang'));
 
@@ -192,7 +277,92 @@
   window.newmateSetScale = () => {};
   window.newmateSetTheme = dark => { applyTheme(Boolean(dark)); };
   window.newmateSetLocale = loc => { applyLocale(loc); };
+  window.newmateSetDraft = (text) => {
+    if (composing) return;
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    const next = String(text || '');
+    lastDraftSent = next;
+    if (input.value !== next) {
+      input.value = next;
+      resetVoiceOverlay();
+      autoSize();
+    }
+  };
+  window.newmateVoiceState = (phase, detail) => {
+    voicePhase = phase === 'recording' || phase === 'transcribing' ? phase : 'idle';
+    syncVoiceBtn();
+    if (phase === 'recording') {
+      input.placeholder = currentLoc === 'en' ? 'Listening... click mic to stop' : '正在聆听… 停顿自动上屏，再点停止';
+    } else if (phase === 'transcribing') {
+      input.placeholder = currentLoc === 'en' ? 'Transcribing speech...' : '正在结算语音…';
+    } else if (phase === 'error') {
+      resetVoiceOverlay();
+      input.placeholder = detail ? String(detail) : (currentLoc === 'en' ? 'Voice input failed' : '语音输入失败');
+      nudgeEmpty();
+      setTimeout(() => applyLocale(currentLoc), 2200);
+    } else {
+      resetVoiceOverlay();
+      applyLocale(currentLoc);
+    }
+  };
+  window.newmateVoiceResult = (spoken, meta) => {
+    const text = String(spoken || '').trim();
+    const opts = meta && typeof meta === 'object' ? meta : null;
+    const sid = opts && typeof opts.sessionId === 'string' ? opts.sessionId : '';
+    const seq = opts && typeof opts.seq === 'number' ? opts.seq : -1;
+    const commit = !opts || opts.commit !== false;
+    if (sid) {
+      if (voiceOverlay.sessionId !== sid) {
+        voiceOverlay = { sessionId: sid, lastSeq: -1, start: String(input.value || '').length, len: 0, lastText: '' };
+      }
+      if (seq >= 0 && seq < voiceOverlay.lastSeq) return;
+      if (seq >= 0) voiceOverlay.lastSeq = seq;
+    }
+    const cur = String(input.value || '');
+    if (!text) {
+      if (commit) {
+        voiceOverlay.len = 0;
+        voiceOverlay.lastText = '';
+        voiceOverlay.start = cur.length;
+      }
+      return;
+    }
+    const matchesSpan = opts && voiceOverlay.len > 0 && voiceOverlay.start >= 0
+      && voiceOverlay.start + voiceOverlay.len <= cur.length
+      && cur.slice(voiceOverlay.start, voiceOverlay.start + voiceOverlay.len) === voiceOverlay.lastText;
+    let anchor, next;
+    if (matchesSpan) {
+      anchor = voiceOverlay.start;
+      next = cur.slice(0, voiceOverlay.start) + text + cur.slice(voiceOverlay.start + voiceOverlay.len);
+    } else {
+      const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      anchor = cur.length + sep.length;
+      next = cur + sep + text;
+    }
+    input.value = next;
+    lastDraftSent = next;
+    if (commit || !opts) {
+      voiceOverlay.start = anchor + text.length;
+      voiceOverlay.len = 0;
+      voiceOverlay.lastText = '';
+    } else {
+      voiceOverlay.start = anchor;
+      voiceOverlay.len = text.length;
+      voiceOverlay.lastText = text;
+    }
+    autoSize();
+    requestAnimationFrame(() => { try { input.focus(); } catch {} });
+  };
+  if (voiceBtn) {
+    voiceBtn.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      send({ kind: 'voice-toggle' });
+    });
+  }
   window.newmateOpen = () => {
+    resetVoiceOverlay();
     shell.classList.remove('nudge');
     autoSize();
     requestAnimationFrame(() => {
@@ -202,8 +372,8 @@
   };
 
   input.addEventListener('compositionstart', () => { composing = true; });
-  input.addEventListener('compositionend', () => { composing = false; autoSize(); });
-  input.addEventListener('input', autoSize);
+  input.addEventListener('compositionend', () => { composing = false; autoSize(); scheduleDraftSync(); });
+  input.addEventListener('input', () => { autoSize(); scheduleDraftSync(); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -214,7 +384,7 @@
     if (event.key === 'Enter') {
       if (composing || event.isComposing || event.keyCode === 229) return;
       if (event.shiftKey) {
-        setTimeout(autoSize, 0);
+        setTimeout(() => { autoSize(); scheduleDraftSync(); }, 0);
         return;
       }
       if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -226,7 +396,11 @@
         nudgeEmpty();
         return;
       }
+      clearTimeout(draftTimer);
+      draftTimer = null;
+      lastDraftSent = '';
       input.value = '';
+      resetVoiceOverlay();
       autoSize();
       send({ kind: 'submit', text: trimmed });
     }

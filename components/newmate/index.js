@@ -19,7 +19,8 @@ import { syncPretokenConfig } from './lib/startup-checks.js';
 import { MONITOR_DEFAULTS, uniqueRoots } from './lib/workspace-diff.js';
 import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
-import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression, updateDesktopPetLocale } from '../computeruse/lib/desktop-pet.js';
+import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression, currentDesktopPetExpression, updateDesktopPetLocale, writeDesktopPetVoiceResult, updateDesktopPetVoice, updateDesktopPetDraft } from '../computeruse/lib/desktop-pet.js';
+import { createSttBridge, STT_MAX_AUDIO_BYTES } from './lib/stt-bridge.js';
 import { probeDesktop } from '../../lib/core-restart.js';
 import { officialCuActive } from '../computeruse/lib/official-cu-provider.js';
 import { pickLocaleText } from '../../lib/locale.js';
@@ -42,11 +43,196 @@ export function apply(ctx, config) {
   const tr = (zh, en) => pickLocaleText(getLocale(), zh, en);
   const privateTools = Object.create(null);
   const root = resolveRoot(config);
+  const sttBridge = createSttBridge({ ctx, logger: ctx.logger });
   syncPretokenConfig(root, ctx.logger);
   syncCommunicationConfig(root, ctx.logger);
   const communicationFamily = createCommunicationFamily({ root, tools: ctx.tools, getChannel: () => wechat, logger: ctx.logger });
   let disposed=false,lastPetCommand='';
   const processedPetInputs=new Set();
+  const processedVoiceInputs=new Set();
+  let lastPetVoiceStateId = '';
+  let lastPetDraftId = '';
+  const globalInput = {
+    draft: '',
+    draftRev: 0,
+    draftSource: '',
+    voiceActive: false,
+    voicePhase: 'idle',
+    voiceSource: '',
+    voiceRev: 0,
+    voiceSessionId: '',
+    voiceStartedAt: 0,
+    voiceError: '',
+    voiceOverlay: { sessionId: '', lastSeq: -1, start: 0, len: 0, lastText: '' },
+  };
+  const snapshotSharedDraft = () => ({
+    text: globalInput.draft,
+    rev: globalInput.draftRev,
+    source: globalInput.draftSource,
+  });
+  const snapshotGlobalVoice = () => ({
+    active: globalInput.voiceActive,
+    phase: globalInput.voicePhase,
+    source: globalInput.voiceSource,
+    rev: globalInput.voiceRev,
+    sessionId: globalInput.voiceSessionId,
+    startedAt: globalInput.voiceStartedAt,
+    error: globalInput.voiceError,
+  });
+  const syncPetVoiceExpression = (active) => {
+    try {
+      if (active) {
+        updateDesktopPetExpression('listening');
+      } else if (currentDesktopPetExpression()?.name === 'listening') {
+        updateDesktopPetExpression('neutral');
+      }
+    } catch {}
+  };
+  const syncPetSharedState = () => {
+    try {
+      updateDesktopPetVoice({
+        active: globalInput.voiceActive,
+        phase: globalInput.voicePhase,
+        rev: globalInput.voiceRev,
+        sessionId: globalInput.voiceSessionId,
+        source: globalInput.voiceSource,
+      });
+      updateDesktopPetDraft({
+        text: globalInput.draft,
+        rev: globalInput.draftRev,
+        source: globalInput.draftSource,
+      });
+    } catch {}
+  };
+  // Voice drafting (rolling partial settlement + overlay correction) owns the input box only
+  // while a voice session is actually recording or finishing its final transcription. Once
+  // voice is idle/error, late STT results or stray draft reports must never rewrite the IME.
+  const voiceDraftWindowOpen = () => globalInput.voiceActive === true || globalInput.voicePhase === 'transcribing';
+  const setGlobalDraft = (nextText, source = 'page') => {
+    if (source === 'voice' && !voiceDraftWindowOpen()) return snapshotSharedDraft();
+    const normalized = String(nextText ?? '').replace(/\r\n/g, '\n').slice(0, 16000);
+    if (normalized !== globalInput.draft || source === 'clear') {
+      globalInput.draft = normalized;
+      globalInput.draftRev += 1;
+      globalInput.draftSource = source;
+      if (source === 'clear') {
+        globalInput.voiceOverlay = { ...globalInput.voiceOverlay, start: 0, len: 0, lastText: '' };
+      } else {
+        globalInput.voiceOverlay.start = Math.min(globalInput.voiceOverlay.start, normalized.length);
+      }
+      syncPetSharedState();
+    }
+    return snapshotSharedDraft();
+  };
+  const applyServerVoiceOverlay = (spoken, { sessionId = '', seq = -1, commit = true } = {}) => {
+    if (!voiceDraftWindowOpen()) return snapshotSharedDraft();
+    const textSpoken = String(spoken || '').trim();
+    if (sessionId) {
+      if (globalInput.voiceOverlay.sessionId !== sessionId) {
+        globalInput.voiceOverlay = { sessionId, lastSeq: -1, start: globalInput.draft.length, len: 0, lastText: '' };
+      }
+      if (Number.isFinite(seq) && seq >= 0) {
+        if (seq < globalInput.voiceOverlay.lastSeq) return snapshotSharedDraft();
+        globalInput.voiceOverlay.lastSeq = seq;
+      }
+    }
+    const prev = globalInput.draft;
+    if (!textSpoken) {
+      if (commit) {
+        globalInput.voiceOverlay.start = prev.length;
+        globalInput.voiceOverlay.len = 0;
+        globalInput.voiceOverlay.lastText = '';
+      }
+      return snapshotSharedDraft();
+    }
+    const ov = globalInput.voiceOverlay;
+    const matchesSpan = ov.len > 0 && ov.start >= 0 && ov.start + ov.len <= prev.length && prev.slice(ov.start, ov.start + ov.len) === ov.lastText;
+    let anchor;
+    let next;
+    if (matchesSpan) {
+      anchor = ov.start;
+      next = prev.slice(0, ov.start) + textSpoken + prev.slice(ov.start + ov.len);
+    } else {
+      const sep = prev && !/\s$/.test(prev) ? ' ' : '';
+      anchor = prev.length + sep.length;
+      next = prev + sep + textSpoken;
+    }
+    next = next.slice(0, 16000);
+    if (commit) {
+      ov.start = Math.min(next.length, anchor + textSpoken.length);
+      ov.len = 0;
+      ov.lastText = '';
+    } else {
+      ov.start = Math.min(next.length, anchor);
+      ov.len = Math.min(textSpoken.length, Math.max(0, next.length - ov.start));
+      ov.lastText = next.slice(ov.start, ov.start + ov.len);
+    }
+    if (next !== globalInput.draft) {
+      globalInput.draft = next;
+      globalInput.draftRev += 1;
+      globalInput.draftSource = 'voice';
+      syncPetSharedState();
+    }
+    return snapshotSharedDraft();
+  };
+  const setGlobalVoice = ({ active, source = '', sessionId = '', phase = '', error = '', fromPet = false } = {}) => {
+    if (active === true) {
+      const st = sttBridge.status();
+      if (!st?.available) {
+        globalInput.voiceActive = false;
+        globalInput.voicePhase = 'error';
+        globalInput.voiceError = tr('DSH 原生语音识别未启用或未就绪', 'DSH native speech-to-text is unavailable');
+        globalInput.voiceStartedAt = 0;
+        globalInput.voiceRev += 1;
+        syncPetVoiceExpression(false);
+        syncPetSharedState();
+        return { ok: false, error: globalInput.voiceError, globalVoice: snapshotGlobalVoice(), sharedDraft: snapshotSharedDraft() };
+      }
+      if (!st.ready && st.canPrepare) {
+        Promise.resolve(sttBridge.prepare({})).catch(() => {});
+      }
+      let nextSource = fromPet ? 'pet-native' : (source === 'page' ? 'page' : (source === 'pet-native' ? 'pet-native' : ''));
+      if (!nextSource) {
+        nextSource = companionPetEvents().running ? 'pet-native' : 'page';
+      }
+      globalInput.voiceActive = true;
+      globalInput.voicePhase = 'recording';
+      globalInput.voiceSource = nextSource;
+      globalInput.voiceError = '';
+      globalInput.voiceStartedAt = Date.now();
+      globalInput.voiceRev += 1;
+      globalInput.voiceSessionId = typeof sessionId === 'string' && sessionId ? sessionId : ('vs-' + Date.now().toString(36) + '-' + globalInput.voiceRev);
+      globalInput.voiceOverlay = { sessionId: globalInput.voiceSessionId, lastSeq: -1, start: globalInput.draft.length, len: 0, lastText: '' };
+      syncPetVoiceExpression(true);
+      syncPetSharedState();
+      return { ok: true, globalVoice: snapshotGlobalVoice(), sharedDraft: snapshotSharedDraft() };
+    }
+    if (active === false) {
+      const wasRecordingNative = globalInput.voiceActive === true && globalInput.voiceSource === 'pet-native';
+      globalInput.voiceActive = false;
+      // A page-initiated stop of the pet-native recorder still has a final tail to settle.
+      // Keep the finishing window explicitly "transcribing" until the native pet acks idle
+      // (or the page fallback sends its explicit phase:"idle" after its final commit).
+      globalInput.voicePhase = phase === 'error' ? 'error' : (phase === 'transcribing' ? 'transcribing' : (wasRecordingNative && !phase ? 'transcribing' : 'idle'));
+      globalInput.voiceError = error ? String(error) : '';
+      globalInput.voiceStartedAt = 0;
+      globalInput.voiceRev += 1;
+      syncPetVoiceExpression(false);
+      syncPetSharedState();
+      return { ok: true, globalVoice: snapshotGlobalVoice(), sharedDraft: snapshotSharedDraft() };
+    }
+    if (phase === 'transcribing' || phase === 'idle' || phase === 'error') {
+      if (globalInput.voicePhase !== phase || (error && error !== globalInput.voiceError)) {
+        globalInput.voicePhase = phase;
+        if (phase === 'error' && error) globalInput.voiceError = String(error);
+        else if (phase === 'idle') globalInput.voiceError = '';
+        globalInput.voiceRev += 1;
+        if (phase === 'idle' || phase === 'error') syncPetVoiceExpression(false);
+        syncPetSharedState();
+      }
+    }
+    return { ok: true, globalVoice: snapshotGlobalVoice(), sharedDraft: snapshotSharedDraft() };
+  };
   let companionChange=Promise.resolve();
   const companion=enabled=>companionChange=companionChange.catch(()=>{}).then(async()=>{
     if(!enabled)return stopDesktopPet('companion_disabled','companion');
@@ -82,7 +268,7 @@ export function apply(ctx, config) {
    * Agent the official Computer Use and native web bridges use, created lazily and hidden from every
    * conversation list (`newmate-cua-` prefix).
    */
-  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), locale: getLocale, logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{updateDesktopPetExpression(name,opts);}catch{}},officialCua,hostScope: () => officialCua?.hostScope?.() ?? null,hostScopeNow: () => officialCua?.currentAgent?.() ?? null,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), getDesktopTools: () => core?.newMateDesktopTools, trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
+  mate = createNewMate({ root: resolveRoot(config), tools: ctx.tools, agents: () => ctx.get?.('agents'), goals: () => ctx.get?.('goals'), locale: getLocale, logger:ctx.logger,onCompanion:companion,onNotify:notifyDesktopPet,onPresence:updateDesktopPetFocus,onPetExpression:(name,opts)=>{try{if(globalInput.voiceActive && name!=='listening')return;updateDesktopPetExpression(name,opts);}catch{}},officialCua,hostScope: () => officialCua?.hostScope?.() ?? null,hostScopeNow: () => officialCua?.currentAgent?.() ?? null,environment, dshConversations, hasOfficialCu: () => officialCuActive(ctx), getDesktopTools: () => core?.newMateDesktopTools, trustedWorkspaceRoots: () => monitorRoots(), privateTools, communicationFamily });
   /**
    * Warm that scope before the first chat: the initialization payload (`newmate_memory_context`)
    * reads it synchronously, so an unwarmed scope would describe NewMate as having no host tools
@@ -167,7 +353,31 @@ export function apply(ctx, config) {
       if (disposed || busy) return;
       busy = true;
       try {
-        const inputs = companionPetEvents().inputs;
+        const events = companionPetEvents();
+        const petDraft = events.petDraft;
+        if (petDraft && typeof petDraft.id === 'string' && petDraft.id !== lastPetDraftId) {
+          lastPetDraftId = petDraft.id;
+          setGlobalDraft(petDraft.text, 'pet');
+        }
+        const voiceState = events.voiceState;
+        if (voiceState && typeof voiceState.eventId === 'string' && voiceState.eventId !== lastPetVoiceStateId) {
+          lastPetVoiceStateId = voiceState.eventId;
+          const staleAck = voiceState.origin !== 'pet' && Number.isFinite(voiceState.cmdRev) && voiceState.cmdRev < globalInput.voiceRev;
+          if (!staleAck) {
+            if (voiceState.origin === 'pet') {
+              if (voiceState.active === true) {
+                setGlobalVoice({ active: true, fromPet: true, sessionId: typeof voiceState.sessionId === 'string' ? voiceState.sessionId : '' });
+              } else {
+                setGlobalVoice({ active: false, fromPet: true, phase: typeof voiceState.phase === 'string' ? voiceState.phase : 'idle', error: typeof voiceState.error === 'string' ? voiceState.error : '' });
+              }
+            } else if (voiceState.phase === 'error') {
+              setGlobalVoice({ active: false, fromPet: true, phase: 'error', error: typeof voiceState.error === 'string' && voiceState.error ? voiceState.error : tr('无法打开麦克风', 'Failed to open microphone') });
+            } else if (voiceState.phase === 'idle' && !globalInput.voiceActive && globalInput.voicePhase === 'transcribing') {
+              setGlobalVoice({ phase: 'idle' });
+            }
+          }
+        }
+        const inputs = events.inputs;
         let submitted = false;
         if (Array.isArray(inputs)) {
           for (const item of inputs) {
@@ -177,14 +387,49 @@ export function apply(ctx, config) {
             processedPetInputs.add(id);
             while (processedPetInputs.size > 200) processedPetInputs.delete(processedPetInputs.values().next().value);
             mate.chat(text, undefined, undefined, undefined, { source: 'chat_input', sourceMeta: { via: 'desktop_pet', petInputId: id } });
+            setGlobalDraft('', 'clear');
             submitted = true;
+          }
+        }
+        const voiceReq = events.voiceRequest;
+        const wavNameRaw = voiceReq && typeof voiceReq.wavName === 'string'
+          ? voiceReq.wavName
+          : (voiceReq && typeof voiceReq.wavPath === 'string' ? path.basename(voiceReq.wavPath) : '');
+        if (voiceReq && typeof voiceReq.id === 'string' && !processedVoiceInputs.has(voiceReq.id) &&
+            /^pet-voice-[\w-]+\.wav$/i.test(wavNameRaw) &&
+            events.sessionDir) {
+          processedVoiceInputs.add(voiceReq.id);
+          while (processedVoiceInputs.size > 200) processedVoiceInputs.delete(processedVoiceInputs.values().next().value);
+          const wavPath = path.join(events.sessionDir, path.basename(wavNameRaw));
+          let audio;
+          try { audio = fs.readFileSync(wavPath); } catch {}
+          try { fs.unlinkSync(wavPath); } catch {}
+          const meta = {
+            id: voiceReq.id,
+            ...(typeof voiceReq.sessionId === 'string' && voiceReq.sessionId ? { sessionId: voiceReq.sessionId } : {}),
+            ...(Number.isFinite(voiceReq.seq) ? { seq: Number(voiceReq.seq) } : {}),
+            final: voiceReq.final === true,
+            commit: voiceReq.commit === true,
+          };
+          if (audio) {
+            const sttResult = await sttBridge.transcribe({ audio, ...(voiceReq.language ? { language: voiceReq.language } : {}) });
+            if (sttResult.ok) {
+              applyServerVoiceOverlay(sttResult.text || '', {
+                sessionId: meta.sessionId || globalInput.voiceSessionId,
+                seq: Number.isFinite(meta.seq) ? meta.seq : -1,
+                commit: meta.commit || meta.final,
+              });
+            }
+            writeDesktopPetVoiceResult({ ...meta, ...sttResult, draft: globalInput.draft, draftRev: globalInput.draftRev });
+          } else {
+            writeDesktopPetVoiceResult({ ...meta, ok: false, code: 'audio_missing', error: tr('未找到录音文件', 'Recorded audio file not found') });
           }
         }
         if (submitted) await mate.tick();
       } catch (e) { ctx.logger?.warn?.('newmate/pet-input: ' + e.message); }
       finally { busy = false; }
     };
-    const timer = setInterval(poll, 250);
+    const timer = setInterval(poll, 100);
     timer.unref?.();
     return () => clearInterval(timer);
   }, 'newmate-pet-input');
@@ -385,9 +630,68 @@ export function apply(ctx, config) {
       finish(200, { ok: true, attachment: saved.entry });
     } catch (error) { finish(400, { ok: false, error: error.message }); }
   } }), 'newmate-upload');
-  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/newmark-newmate/events',handler:async(req,res)=>{res.writeHead(req.method==='GET'?200:405,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(req.method==='GET'?{ok:true,...companionPetEvents()}:{ok:false,error:'read_only'}));}}),'newmate-pet-events');
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/newmark-newmate/events',handler:async(req,res)=>{res.writeHead(req.method==='GET'?200:405,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(req.method==='GET'?{ok:true,...companionPetEvents(),sharedDraft:snapshotSharedDraft(),globalVoice:snapshotGlobalVoice()}:{ok:false,error:'read_only'}));}}),'newmate-pet-events');
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/newmark-newmate/avatar.png',handler:async(req,res)=>{if(req.method!=='GET'){res.writeHead(405);res.end();return;}res.writeHead(200,{'content-type':'image/png','cache-control':'public, max-age=3600'});res.end(fs.readFileSync(new URL('../computeruse/assets/desktop-pet.png',import.meta.url)));}}),'newmate-avatar');
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate/loop', handler: async (req, res) => { if (req.method !== 'GET') { res.writeHead(405); res.end(); return; } res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify({ ok: true, agentLoop: mate.loopStatus(), question: mate.pendingQuestion() })); } }), 'newmate-loop-route');
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate/stt/status', handler: async (req, res) => {
+    const finish = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+    if (req.method !== 'GET') return finish(405, { ok: false, error: 'method_not_allowed' });
+    finish(200, sttBridge.status());
+  } }), 'newmate-stt-status');
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate/stt/prepare', handler: async (req, res) => {
+    const finish = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+    try {
+      if (req.method !== 'POST') return finish(405, { ok: false, error: 'method_not_allowed' });
+      if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(tr('请求来源无效', 'Invalid request origin'));
+      const chunks = []; let bytes = 0;
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.length;
+        if (bytes > 8192) throw Error(tr('请求过大', 'Request payload too large'));
+        chunks.push(buf);
+      }
+      const input = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      const result = sttBridge.prepare(input);
+      finish(result.ok ? 200 : 400, result);
+    } catch (error) { finish(400, { ok: false, error: error.message }); }
+  } }), 'newmate-stt-prepare');
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate/stt/transcribe', handler: async (req, res) => {
+    const finish = (status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+    const ac = new AbortController();
+    req.once('close', () => { if (!req.complete) ac.abort(); });
+    try {
+      if (req.method !== 'POST') return finish(405, { ok: false, error: 'method_not_allowed' });
+      if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(tr('请求来源无效', 'Invalid request origin'));
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      const maxWireBytes = contentType.includes('application/json') ? Math.ceil(STT_MAX_AUDIO_BYTES / 3) * 4 + 4096 : STT_MAX_AUDIO_BYTES;
+      const chunks = []; let bytes = 0; let over = false;
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.length;
+        if (bytes > maxWireBytes) { over = true; break; }
+        chunks.push(buf);
+      }
+      if (over) {
+        try { req.destroy(); } catch {}
+        return finish(413, { ok: false, code: 'audio_too_large', error: tr('录音超过大小限制', 'Recording exceeds size limit') });
+      }
+      if (!bytes) return finish(400, { ok: false, code: 'invalid_audio', error: tr('录音为空', 'Empty audio recording') });
+      const raw = Buffer.concat(chunks);
+      let result;
+      if (contentType.includes('application/json')) {
+        const parsed = JSON.parse(raw.toString('utf8'));
+        result = await sttBridge.transcribe(parsed, ac.signal);
+      } else {
+        const providerId = typeof req.headers['x-newmate-stt-provider'] === 'string' ? req.headers['x-newmate-stt-provider'] : undefined;
+        const language = typeof req.headers['x-newmate-stt-language'] === 'string' ? req.headers['x-newmate-stt-language'] : undefined;
+        result = await sttBridge.transcribe({ audio: raw, providerId, language }, ac.signal);
+      }
+      finish(result.ok ? 200 : 400, result);
+    } catch (error) {
+      if (ac.signal.aborted) return;
+      finish(400, { ok: false, code: error?.code || 'transcription_failed', error: String(error?.message || error) });
+    }
+  } }), 'newmate-stt-transcribe');
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/newmark-newmate', handler: async (req, res) => {
     let status = 200, body;
     try {
@@ -399,7 +703,7 @@ export function apply(ctx, config) {
           return typeof reply?.text === 'string' ? { ...message, text: reply.text } : message;
         });
         const activeLocale = getLocale();
-        body = { ok: true, locale: activeLocale, ...rest, messages: renderedMessages, pet: companionPetEvents(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(activeLocale), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
+        body = { ok: true, locale: activeLocale, ...rest, messages: renderedMessages, pet: companionPetEvents(), sharedDraft: snapshotSharedDraft(), globalVoice: snapshotGlobalVoice(), initiativeStatus: mate.initiativeStatus(s), interaction: mate.interaction(), agentLoop: mate.loopStatus(), question: mate.pendingQuestion(), compactionProbe: compactionProbe(), watch: mate.watchStatus(s), wechat: wechat.status(), contextRefresh: mate.refreshStatus(), contextBudget: mate.contextBudgetStatus(s), startupChecks: mate.startupChecks.list(), companionHints: mate.companionHints(activeLocale), messageSources: mate.messageSources.catalog(), selfActivation: mate.selfActivationStatus(s) };
       }
       else if (req.method === 'POST') {
         if (req.headers['x-newmark-newmate'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site') throw Error(tr('请求来源无效', 'Invalid request origin'));
@@ -417,7 +721,20 @@ export function apply(ctx, config) {
           case 'claim-notification':body=claimDesktopPetNotice(input.id);break;
           case 'retry':body=mate.retry(input.id);break;
           case 'interrupt':body=mate.interrupt(input.id);break;
-          case 'chat':body=mate.chat(input.text,undefined,input.threadId,input.attachments);break;
+          case 'chat':body=mate.chat(input.text,undefined,input.threadId,input.attachments);setGlobalDraft('', 'clear');break;
+          case 'draft':body={ok:true,sharedDraft:setGlobalDraft(input.text, typeof input.source==='string'&&input.source?input.source:'page')};break;
+          case 'voice':{
+            const wantsActive = input.toggle === true ? !globalInput.voiceActive : (typeof input.active === 'boolean' ? input.active : undefined);
+            body = setGlobalVoice({
+              active: wantsActive,
+              source: typeof input.source === 'string' ? input.source : '',
+              sessionId: typeof input.sessionId === 'string' ? input.sessionId : '',
+              phase: typeof input.phase === 'string' ? input.phase : '',
+              error: typeof input.error === 'string' ? input.error : '',
+            });
+            if (!body.ok) status = 400;
+            break;
+          }
           case 'wechat-connect':body=await wechat.connect();break;
           case 'wechat-logout':wechat.logout();body=wechat.status();break;
           case 'answer-question':body=mate.answerQuestion(input);break;

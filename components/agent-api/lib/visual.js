@@ -73,7 +73,7 @@ export async function visualToolContent(name, result, view, selection, signal, o
     if (blocks.length > 0) return blocks;
   }
   const text = { type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) };
-  if (!['computer_use', 'screen_capture'].includes(name)) return [text];
+  if (!['computer_use_fast', 'computer_use', 'screen_capture'].includes(name)) return [text];
   let auto = [];
   if (autoScreenShots(result).length) {
     try {
@@ -152,7 +152,10 @@ async function readCapture(result, signal) {
   const target = await fs.realpath(result.image_path);
   const linuxRoot = process.platform === 'linux' ? '/tmp/newmark2dsh-cu-' + process.getuid() : null;
   let captureRoot;
-  if (linuxRoot && path.dirname(target) === linuxRoot && /^capture-[0-9a-f]{32}\.png$/.test(path.basename(target))) {
+  // The Linux backend owns /tmp/newmark2dsh-cu-<uid>. pixel-grid writes its annotated copy
+  // beside the raw capture as grid-<uuid>.png; both stay confined to that secure directory.
+  const linuxCaptureName = /^(?:capture-[0-9a-f]{32}|grid-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.png$/i;
+  if (linuxRoot && path.dirname(target) === linuxRoot && linuxCaptureName.test(path.basename(target))) {
     const dir = await fs.lstat(linuxRoot);
     if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077)) throw fail('invalid_capture', 'Unsafe X11 capture directory');
     captureRoot = linuxRoot;

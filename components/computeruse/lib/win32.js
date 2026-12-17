@@ -549,6 +549,49 @@ const WINDOWS_KEY_NAMES = Object.freeze(['win', 'lwin', 'rwin', 'meta', 'super']
 const SEND_KEYS_MODIFIERS = Object.freeze({ ctrl: 0x11, control: 0x11, shift: 0x10, alt: 0x12, option: 0x12 });
 
 /**
+ * Printable punctuation on a US Windows keyboard. Each entry carries the virtual key and
+ * whether Shift is implicit for that symbol/name. Raw single-character symbols and spoken
+ * names share this table, so "!" and "exclamation" deliver the same Shift+1 chord.
+ */
+const PUNCTUATION_KEYS = Object.freeze({
+  ';': [0xba, false], semicolon: [0xba, false],
+  '=': [0xbb, false], equal: [0xbb, false], equals: [0xbb, false],
+  ',': [0xbc, false], comma: [0xbc, false],
+  '-': [0xbd, false], minus: [0xbd, false], hyphen: [0xbd, false],
+  '.': [0xbe, false], period: [0xbe, false], dot: [0xbe, false],
+  '/': [0xbf, false], slash: [0xbf, false],
+  '`': [0xc0, false], backtick: [0xc0, false], grave: [0xc0, false],
+  '[': [0xdb, false], bracketleft: [0xdb, false], leftbracket: [0xdb, false],
+  '\\': [0xdc, false], backslash: [0xdc, false],
+  ']': [0xdd, false], bracketright: [0xdd, false], rightbracket: [0xdd, false],
+  "'": [0xde, false], quote: [0xde, false], apostrophe: [0xde, false],
+  '!': [0x31, true], exclam: [0x31, true], exclamation: [0x31, true], exclamationmark: [0x31, true],
+  '@': [0x32, true], at: [0x32, true], atsign: [0x32, true],
+  '#': [0x33, true], hash: [0x33, true], numbersign: [0x33, true],
+  '$': [0x34, true], dollar: [0x34, true], dollarsign: [0x34, true],
+  '%': [0x35, true], percent: [0x35, true],
+  '^': [0x36, true], caret: [0x36, true],
+  '&': [0x37, true], ampersand: [0x37, true],
+  '*': [0x38, true], asterisk: [0x38, true], star: [0x38, true],
+  '(': [0x39, true], leftparen: [0x39, true], parenleft: [0x39, true],
+  ')': [0x30, true], rightparen: [0x30, true], parenright: [0x30, true],
+  '_': [0xbd, true], underscore: [0xbd, true],
+  '+': [0xbb, true], plus: [0xbb, true],
+  '{': [0xdb, true], leftbrace: [0xdb, true], braceleft: [0xdb, true],
+  '}': [0xdd, true], rightbrace: [0xdd, true], braceright: [0xdd, true],
+  '|': [0xdc, true], bar: [0xdc, true], pipe: [0xdc, true],
+  ':': [0xba, true], colon: [0xba, true],
+  '"': [0xde, true], quotedbl: [0xde, true], doublequote: [0xde, true],
+  '<': [0xbc, true], less: [0xbc, true], lessthan: [0xbc, true],
+  '>': [0xbe, true], greater: [0xbe, true], greaterthan: [0xbe, true],
+  '?': [0xbf, true], question: [0xbf, true], questionmark: [0xbf, true],
+  '~': [0xc0, true], tilde: [0xc0, true],
+});
+export function isShiftedPunctuationKey(name) {
+  return PUNCTUATION_KEYS[String(name ?? '').trim().toLowerCase()]?.[1] === true;
+}
+
+/**
  * The virtual-key code of one key name, or 0.
  *
  * This is the single place a key name becomes a key code: the real delivery path, the
@@ -562,11 +605,20 @@ export function keyNameToVirtualCode(name) {
   if (windowsKey) return windowsKey;
   const modifier = SEND_KEYS_MODIFIERS[key];
   if (modifier) return modifier;
+  const punctuation = PUNCTUATION_KEYS[key];
+  if (punctuation) return punctuation[0];
   const alias = VIRTUAL_KEY_ALIASES[key];
   if (alias) return alias;
   if (/^f(?:[1-9]|1[0-6])$/.test(key)) return 0x70 + Number(key.slice(1)) - 1;
   if (/^[a-z0-9]$/.test(key)) return key.toUpperCase().charCodeAt(0);
   return 0;
+}
+
+const EXTENDED_VIRTUAL_KEYS = new Set([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x90, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C]);
+
+/** True for keys Windows reports with the E0 extended-key prefix (arrows and navigation keys). */
+export function isExtendedVirtualKeyCode(code) {
+  return EXTENDED_VIRTUAL_KEYS.has(Number(code));
 }
 
 /**
@@ -620,10 +672,11 @@ export function resolveKeyChord(value) {
   const finalName = final.toLowerCase();
   const finalCode = keyNameToVirtualCode(final);
   if (!finalCode) return { error: `Unsupported key or key chord: ${raw}` };
-  push(finalName, finalCode);
-
   const shiftCase = /^[A-Z]$/.test(final) && !virtualKeys.includes(SEND_KEYS_MODIFIERS.shift);
-  if (shiftCase) push('shift', SEND_KEYS_MODIFIERS.shift);
+  const shiftedPunctuation = isShiftedPunctuationKey(final) && !virtualKeys.includes(SEND_KEYS_MODIFIERS.shift);
+  /* Modifiers are pressed before the final key, including implicit Shift for "A" or "!". */
+  if (shiftCase || shiftedPunctuation) push('shift', SEND_KEYS_MODIFIERS.shift);
+  push(finalName, finalCode);
 
   const windowsKey = windowsKeys.length > 0;
   if (!windowsKey && parts.length === 1 && SEND_KEYS_MODIFIERS[finalName] !== undefined) {
@@ -640,6 +693,8 @@ export function resolveKeyChord(value) {
      * inside the hold, so it is marked here and the script acts on it. */
     lonelyWindowsKey: windowsKey && virtualKeys.length === 1 && WINDOWS_KEYS[finalName] !== undefined && virtualKeys[0] === WINDOWS_KEYS[finalName],
     shiftCase,
+    shiftedPunctuation,
+    punctuation: !!PUNCTUATION_KEYS[finalName],
   };
 }
 
@@ -678,6 +733,7 @@ public static class NewmarkCuNative
     public CuEventData U;
   }
   const uint EVENT_TYPE_KEYBOARD = 1;
+  const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
   const uint KEYEVENTF_KEYUP = 0x0002;
   const uint KEYEVENTF_UNICODE = 0x0004;
   /* The user32 export that delivers key events is spelled in three pieces on purpose: its
@@ -723,10 +779,21 @@ public static class NewmarkCuNative
     /* The scan code is derived from the virtual key rather than left at zero, so the event
        carries the same scan a real keyboard reports for that key. */
     record.U.ki.wScan = (ushort)(MapVirtualKeyW(virtualKey, 0) & 0xffu);
-    record.U.ki.dwFlags = keyUp ? KEYEVENTF_KEYUP : (uint)0;
+    /* Extended keys (arrows, Insert/Delete/Home/End/PageUp/PageDown, right-side modifiers,
+       Windows keys) carry an E0 scan prefix. Chromium/Edge ignores arrow events injected
+       without KEYEVENTF_EXTENDEDKEY: the call succeeds but the page never sees ArrowLeft/Right. */
+    record.U.ki.dwFlags = (keyUp ? KEYEVENTF_KEYUP : (uint)0)
+      | (IsExtendedVirtualKey(virtualKey) ? KEYEVENTF_EXTENDEDKEY : (uint)0);
     record.U.ki.time = 0;
     record.U.ki.dwExtraInfo = IntPtr.Zero;
     return record;
+  }
+
+  static bool IsExtendedVirtualKey(uint virtualKey)
+  {
+    return (virtualKey >= 0x21 && virtualKey <= 0x28) || virtualKey == 0x2D || virtualKey == 0x2E
+      || virtualKey == 0x90 || virtualKey == 0xA3 || virtualKey == 0xA4 || virtualKey == 0xA5
+      || virtualKey == 0x5B || virtualKey == 0x5C;
   }
 
   /**
@@ -1466,9 +1533,125 @@ public static class NewmarkCuNative
 
   public static int KeyMessageLParam(uint virtualKey, bool keyUp)
   {
-    uint value = 1u | ((MapVirtualKeyW(virtualKey, 0) & 0xffu) << 16);
+    /* Posted WM_KEYDOWN/UP consumers such as Chromium derive key identity from both the scan
+       code and the extended-key bit (bit 24). Arrows/Insert/Delete/Home/End/PageUp/PageDown
+       without it are ignored even though PostMessage succeeds. */
+    uint value = 1u | ((MapVirtualKeyW(virtualKey, 0) & 0xffu) << 16)
+      | (IsExtendedVirtualKey(virtualKey) ? (1u << 24) : 0u);
     if (keyUp) value |= (uint)(1u << 30) | (uint)(1u << 31);
     return unchecked((int)value);
+  }
+
+  [DllImport("user32.dll")] public static extern bool GetKeyboardState(byte[] state);
+  [DllImport("user32.dll")] public static extern bool SetKeyboardState(byte[] state);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+
+  static bool SendKeyTimed(IntPtr target, uint message, long wParam, long lParam)
+  {
+    UIntPtr result;
+    return SendMessageTimeoutW(target, message, new UIntPtr((ulong)wParam), new IntPtr(lParam), 0x0003u, 1200u, out result) != IntPtr.Zero;
+  }
+
+  public static bool LastDownOk = false;
+  public static bool LastUpOk = false;
+  public static string LastText = "";
+  public static int LastKeyboardEvents = 0;
+
+  /** Text produced by a virtual key under Shift on the documented US layout. */
+  public static char KeyText(int vk, bool shift)
+  {
+    if (vk >= 0x41 && vk <= 0x5a) return (char)(shift ? vk : vk + 32);
+    if (vk >= 0x30 && vk <= 0x39) return shift ? ")!@#$%^&*("[vk - 0x30] : (char)vk;
+    if (vk >= 0x60 && vk <= 0x69) return (char)vk;
+    switch (vk)
+    {
+      case 0x20: return ' ';
+      case 0x0d: return (char)13;
+      case 0x08: return (char)8;
+      case 0x09: return (char)9;
+      case 0xba: return shift ? ':' : ';';
+      case 0xbb: return shift ? '+' : '=';
+      case 0xbc: return shift ? '<' : ',';
+      case 0xbd: return shift ? '_' : '-';
+      case 0xbe: return shift ? '>' : '.';
+      case 0xbf: return shift ? '?' : '/';
+      case 0xc0: return shift ? '~' : (char)0x60;
+      case 0xdb: return shift ? '{' : '[';
+      case 0xdc: return shift ? '|' : (char)92;
+      case 0xdd: return shift ? '}' : ']';
+      case 0xde: return shift ? '"' : (char)39;
+      case 0x6a: return '*';
+      case 0x6b: return '+';
+      case 0x6d: return '-';
+      case 0x6e: return '.';
+      case 0x6f: return '/';
+      default: return (char)0;
+    }
+  }
+
+  /** Synchronous state-aware delivery to an existing window. Never injects physical keystrokes. */
+  public static bool SendKeyChord(IntPtr target, int[] sequence)
+  {
+    LastDownOk = false; LastUpOk = false; LastText = ""; LastKeyboardEvents = 0;
+    if (!IsWindow(target) || sequence == null || sequence.Length == 0) return false;
+    uint pid; uint targetThread = GetWindowThreadProcessId(target, out pid);
+    uint own = GetCurrentThreadId();
+    bool attached = false;
+    byte[] original = new byte[256];
+    bool haveState = GetKeyboardState(original);
+    try {
+      if (targetThread != 0 && targetThread != own) attached = AttachThreadInput(own, targetThread, true);
+      byte[] state = (byte[])original.Clone();
+      int final = sequence[sequence.Length - 1];
+      bool shift = false, ctrl = false, alt = false;
+      for (int i = 0; i < sequence.Length - 1; i++) {
+        int m = sequence[i];
+        state[m] = 0x80;
+        if (m == 0x10) shift = true; else if (m == 0x11) ctrl = true; else if (m == 0x12) alt = true;
+      }
+      if (haveState) SetKeyboardState(state);
+      LastDownOk = true; LastUpOk = true;
+      for (int i = 0; i < sequence.Length; i++) {
+        int vk = sequence[i];
+        if (!SendKeyTimed(target, 0x0100, (long)vk, KeyMessageLParam((uint)vk, false))) { LastDownOk = false; return false; }
+        LastKeyboardEvents++;
+      }
+      if (!ctrl && !alt) {
+        char text = KeyText(final, shift);
+        if (text != '\0') {
+          LastText = text.ToString();
+          if (!SendKeyTimed(target, 0x0102, (long)text, KeyMessageLParam((uint)final, false))) { LastDownOk = false; return false; }
+          LastKeyboardEvents++;
+        }
+      }
+      for (int i = sequence.Length - 1; i >= 0; i--) {
+        int vk = sequence[i];
+        if (i < sequence.Length - 1) { state[vk] = 0; if (haveState) SetKeyboardState(state); }
+        if (!SendKeyTimed(target, 0x0101, (long)vk, KeyMessageLParam((uint)vk, true))) { LastUpOk = false; return false; }
+        LastKeyboardEvents++;
+      }
+      return true;
+    } finally {
+      if (haveState) SetKeyboardState(original);
+      if (attached) AttachThreadInput(own, targetThread, false);
+    }
+  }
+
+  /** Chromium/Edge takes keyboard messages on its render widget; posting to the outer frame
+      reports success but leaves the page unmoved. Non-Chromium windows stay on the bound target. */
+  public static IntPtr FindKeyboardChild(IntPtr root)
+  {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(root, delegate(IntPtr hWnd, IntPtr lParam)
+    {
+      if (found != IntPtr.Zero) return false;
+      StringBuilder name = new StringBuilder(512);
+      GetClassNameW(hWnd, name, name.Capacity);
+      if (name.ToString().IndexOf("Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase) >= 0) { found = hWnd; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found != IntPtr.Zero ? found : root;
   }
 
   public static bool PostWindowMessage(IntPtr hWnd, uint msg, uint wParam, int lParam)
@@ -2835,6 +3018,10 @@ async function observeControls(handle, processId, options = {}) {
     controls.push({
       target_id: targetId,
       name,
+      // Some WinForms providers expose ordinary buttons as UIA Pane.
+      // Keep UIA identity for dispatch, expose only a narrow native hint to perception.
+      ...(element.control_type === 'Pane' && /^(?:WindowsForms\d+\.)?BUTTON(?:\.|$)/i.test(element.class_name)
+        ? { native_button: true } : {}),
       control_type: String(element.control_type || ''),
       rect,
       enabled: element.enabled !== false,
@@ -3240,6 +3427,10 @@ function realKeyScript(key, expect = {}) {
   const chord = resolveKeyChord(key);
   if (chord.error) return { error: chord.error };
   if (chord.windowsKey) return windowsKeyScript(key, chord, expect);
+  // SendKeys' journal/legacy path reaches browser accelerators (ctrl+f, ctrl+l, ctrl+=) but
+  // bare arrows failed live on Edge/2048: the receipt said dispatched and the board never moved.
+  // Deliver extended keys through the native SendKeyEvents helper with KEYEVENTF_EXTENDEDKEY.
+  if (chord.virtualKeys.some(isExtendedVirtualKeyCode) || chord.punctuation) return windowsKeyScript(key, chord, expect);
   const notation = normalizeSendKeysKey(key);
   if (!notation) return { error: `Unsupported key or key chord: ${key}` };
   return {
@@ -3275,6 +3466,7 @@ function windowsKeyScript(key, chord, expect = {}) {
   const names = chord.names.join('+');
   const windowsKeyCodes = chord.windowsKeys.length ? chord.windowsKeys.join(',') : '0';
   const held = chord.lonelyWindowsKey;
+  const extendedOnly = !chord.windowsKey;
   const eventCount = chord.virtualKeys.length * 2 + (held ? 2 : 0);
   const receipt = [
     `settle_ms=${FOCUS_SETTLE_MS};`,
@@ -3301,13 +3493,13 @@ function windowsKeyScript(key, chord, expect = {}) {
      * without the caller asking - "win+r" is delivered and says so.
      */
     `windows_key_effect=${held ? '$(if ($changed -or $backgroundChanged) { "foreground-or-window-changed" } else { "not-observed" })' : '"not-measured"'};`,
-    `key_delivery=${held ? '"virtual-keys-held-across-a-stroke"' : '"virtual-keys"'};`,
+    `key_delivery=${held ? '"virtual-keys-held-across-a-stroke"' : chord.punctuation ? '"virtual-keys"' : extendedOnly ? '"virtual-keys-extended"' : '"virtual-keys"'};`,
     `key=${psQuote(key)};`,
     `resolved_virtual_keys=@(${chord.virtualKeys.join(',')});`,
     `resolved_key_names=${psQuote(names)};`,
-    'windows_key=$true;',
+    `windows_key=${chord.windowsKey ? '$true' : '$false'};`,
     `windows_key_codes=@(${windowsKeyCodes});`,
-    `dummy_key=${held ? `0x${VK_DUMMY.toString(16).toUpperCase()}` : 'none'};`,
+    `dummy_key=${held ? `0x${VK_DUMMY.toString(16).toUpperCase()}` : '"none"'};`,
     `stroke_events=${eventCount};`,
   ].join(' ');
   /**
@@ -3606,6 +3798,7 @@ function virtualTypeScript(application, text, targetHandle) {
   return [
     '$ErrorActionPreference = "Stop"',
     `$target = [IntPtr]::new([Convert]::ToInt64(${psQuote(handleHex(targetHandle || application.handle))}, 16))`,
+    `$target = [NewmarkCuNative]::FindKeyboardChild($target)`,
     `$ownership = [NewmarkCuNative]::WindowOwnershipState($target, ${Number(application.process_id) || 0})`,
     `if ($ownership -eq 2) { ${psError('target_window_ownership_changed', 'The target control is owned by another process, so typing was refused.')} }`,
     `if ($ownership -ne 0) { ${psError('target_window_invalid', 'The target control window is no longer valid, so typing was refused.')} }`,
@@ -3650,18 +3843,24 @@ function virtualKeyScript(application, key, targetHandle) {
   const lines = [
     '$ErrorActionPreference = "Stop"',
     `$target = [IntPtr]::new([Convert]::ToInt64(${psQuote(handleHex(targetHandle || application.handle))}, 16))`,
+    `$target = [NewmarkCuNative]::FindKeyboardChild($target)`,
     `$ownership = [NewmarkCuNative]::WindowOwnershipState($target, ${Number(application.process_id) || 0})`,
     `if ($ownership -eq 2) { ${psError('target_window_ownership_changed', 'The target control is owned by another process, so the key was refused.')} }`,
     `if ($ownership -ne 0) { ${psError('target_window_invalid', 'The target control window is no longer valid, so the key was refused.')} }`,
     `$foregroundBefore = [NewmarkCuNative]::GetForegroundWindow().ToInt64()`,
   ];
-  for (const code of keyDowns) lines.push(`if (-not [NewmarkCuNative]::PostWindowMessage($target, 0x0100, ${code}, [NewmarkCuNative]::KeyMessageLParam(${code}, $false))) { ${psError('virtual_message_rejected', 'WM_KEYDOWN could not be queued for the target window.')} }`);
-  for (const code of keyUps) lines.push(`if (-not [NewmarkCuNative]::PostWindowMessage($target, 0x0101, ${code}, [NewmarkCuNative]::KeyMessageLParam(${code}, $true))) { ${psError('virtual_message_rejected', 'WM_KEYUP could not be queued for the target window.')} }`);
+  lines.push(
+    `$sent = [NewmarkCuNative]::SendKeyChord($target, [int[]]@(${keyDowns.join(',')}))`,
+    `if (-not $sent) { ${psError('virtual_key_delivery_failed', 'The target window did not accept the synthesized key chord.')} }`,
+  );
   lines.push(...virtualReceiptLines('app_key', application, {
     key: psQuote(key),
-    key_delivery: '"posted-window-messages"',
+    key_delivery: '"synchronous-window-messages-with-key-state"',
     key_code: parsed.keyCode,
+    resolved_virtual_keys: `@(${keyDowns.join(',')})`,
     modifiers: `@(${parsed.modifiers.join(',')})`,
+    key_text: '[NewmarkCuNative]::LastText',
+    keyboard_events: '[NewmarkCuNative]::LastKeyboardEvents',
     target_control: '("0x{0:X}" -f $target.ToInt64())',
   }));
   return { script: lines.join('\r\n') };
@@ -3871,7 +4070,7 @@ function hiddenDesktopName() {
 }
 
 // The resident server accepts one connection at a time. Serialize per route, not
-// globally. Reads and inputs use the Node pipe endpoint. Lifecycle calls keep the lane.
+// globally. Reads and key events use the Node pipe endpoint. Lifecycle calls keep the lane.
 function hiddenAgentAnswer(route, op, fields = {}, options = {}) {
   const previous = route.pending || Promise.resolve();
   const task = previous.then(() => sendHiddenRequest(route, op, fields, options));
@@ -4081,7 +4280,7 @@ function hiddenPosted(posted) {
 
 /**
  * Internal whole-screen read on the caller's own hidden desktop. Used only for the automatic
- * BEFORE/AFTER context of a delivered virtual app_* input; it is not a model-visible action and
+ * BEFORE/AFTER context of a delivered virtual app_* action; it is not a model-visible action and
  * never falls back to the interactive screen. A missing hidden route is refused.
  */
 export async function captureHiddenFullScreen(options = {}) {
@@ -4282,7 +4481,7 @@ async function hiddenAppObserveAction(action, options, mode, header, route) {
     agent_reported_sha256: String(shot.value.sha256 || ''),
     agent_reported_bytes: Number(shot.value.bytes) || 0,
   };
-  // Hidden input resolves its own HWND. Never replace the real sequence's scene.
+  // Hidden keystrokes resolve their own HWND. Never replace the real sequence's scene.
   return {
     ...hiddenHeader(route, header, { queued: false, action_completed: false }),
     ok: true,
@@ -4544,30 +4743,30 @@ async function hiddenAppPhysicalAction(action, options, mode, header, route) {
       desktop_name: route.desktopName,
     };
   }
-  if (built.virtualKeys.length !== 1) {
-    return {
-      ...hiddenHeader(route, header, { queued: false, action_completed: false }),
-      ok: false,
-      action,
-      error_code: 'hidden_agent_single_key_only',
-      error: `The hidden-desktop agent posts one key down/up pair, so a chord cannot be held across it: ${String(options.key || '')} composes ${built.virtualKeys.length} keys. A single key is supported.`,
-      key_codes: built.virtualKeys,
-      desktop_name: route.desktopName,
-    };
-  }
   const virtualKey = built.virtualKeys[0];
-  const pressed = await hiddenAgentAnswer(route, 'key', { handle: application.handle, vk: virtualKey }, { timeoutMs: options.timeoutMs });
+  const pressed = await hiddenAgentAnswer(route, 'key', { handle: application.handle, vk: virtualKey, keySequence: built.virtualKeys }, { timeoutMs: options.timeoutMs });
   if (pressed.ok !== true) {
     return { ...hiddenHeader(route, header, { queued: false, action_completed: false }), ok: false, action, error_code: pressed.error_code, error: pressed.error, app: application, desktop_name: route.desktopName };
   }
+  const queued = pressed.value.posted?.down === true && pressed.value.posted?.up === true;
   return {
-    ...hiddenHeader(route, header, hiddenPosted(pressed.value.posted)),
-    ok: true,
+    ...hiddenHeader(route, header, hiddenPosted(pressed.value.posted), {
+      key_target_handle: pressed.value.target_handle,
+      key_target_class: pressed.value.target_class,
+      key_routed_to_render_widget: pressed.value.routed_to_keyboard_child === true,
+      key_extended: pressed.value.extended === true,
+      key_text_delivered: pressed.value.text || '',
+      key_keyboard_events: Number(pressed.value.keyboard_events) || 0,
+    }),
+    ok: queued,
+    ...(queued ? {} : { error_code: 'hidden_key_unconfirmed', error: 'The hidden-desktop agent could not complete the key chord messages; check the target and retry.' }),
     action,
     app: application,
     key: String(options.key || ''),
     key_code: virtualKey,
-    key_delivery: 'posted WM_KEYDOWN/WM_KEYUP to the target window by the agent',
+    key_codes: built.virtualKeys,
+    key_text: pressed.value.text || '',
+    key_delivery: pressed.value.key_delivery || 'synchronous-window-messages-with-key-state',
     desktop_name: route.desktopName,
   };
 }
@@ -4988,7 +5187,7 @@ function hiddenRouteReport(route) {
       : 'no-job',
     opened_at: route.openedAt,
     requests_served: route.requests,
-    transport: 'json-lines over the agent named pipe, direct reads and input, Windows lane for lifecycle',
+    transport: 'json-lines over the agent named pipe, direct reads and keystrokes, Windows lane for lifecycle',
     token_reported: false,
   };
 }
@@ -5602,6 +5801,12 @@ async function takeoverStop(options) {
 
 /** The effective mode of one action. Only takeover_start can change the session mode. */
 function effectiveMouseMode(options) {
+  // Non-occupying single-app use runs on the real desktop (visible windows) but delivers only
+  // posted window messages. It never acquires or consumes a physical/virtual takeover lease, so
+  // it stays available while a full-desktop real lease is active and never steals foreground.
+  if (options.backgroundApp === true) {
+    return { mode: 'virtual', lease_owner: null, lease_held: false, requested: 'virtual', requested_ignored: false, background_app: true };
+  }
   const requested = options.mouseMode === 'virtual' ? 'virtual' : (options.mouseMode === 'real' ? 'real' : undefined);
   const active = activeLease(options);
   if (active) {
@@ -5630,7 +5835,14 @@ export async function runComputerUse(options = {}) {
   try {
     const readonly = ['mode_report','wait','observe','app_observe','app_list','capture_screen','wait_for'];
     const protectedAction = !readonly.includes(action);
-    if(protectedAction) {
+    const backgroundApp = options.backgroundApp === true;
+    if (protectedAction && backgroundApp) {
+      // Posted app messages are serialized only against each other. They never take the real
+      // desktop lock, so switching between full-desktop physical use and background app use is
+      // immediate and never blocked by the other route being occupied.
+      if (modeOperations.has('background_app')) return stringifyResult(failure(action,'app_use_busy','Another background app operation is already in flight.',{mouse_mode:'virtual',occupancy:'app',fallback_to_real_delivery:false}));
+      operationMode='background_app'; modeOperations.set('background_app', String(options.ownerId || 'direct'));
+    } else if(protectedAction) {
       if(!transferring&&(options.windowHandle||options.window_handle)){
         const mapping=findDesktopTransfer({windowHandle:options.windowHandle||options.window_handle});
         if(mapping&&handleToInt(options.windowHandle||options.window_handle)===handleToInt(mapping.config.sourceHandle))return stringifyResult(failure(action,'window_is_mapped','Use the presentation handle to avoid controlling the same application through two desktop modes.',{transfer:transferReport(mapping)}));
@@ -5703,6 +5915,9 @@ async function dispatchComputerUse(action, options) {
   if (!ALL_ACTIONS.includes(action) && !INTERNAL_ACTIONS.includes(action)) {
     return failure(action, 'unknown_action', `Unknown computer_use action: ${action}.`, { supported_actions: [...ALL_ACTIONS] });
   }
+  if (options.backgroundApp === true && !/^app_/.test(action)) {
+    return failure(action, 'background_app_action_unsupported', 'Non-occupying app use accepts only app-scoped actions (app_observe/app_list/app_click/app_scroll/app_type/app_key/app_activate).', { occupancy: 'app', action_applied: false, fallback_to_real_delivery: false });
+  }
 
   const mode = effectiveMouseMode(options);
   const header = {
@@ -5711,6 +5926,7 @@ async function dispatchComputerUse(action, options) {
     mouse_mode_override_ignored: mode.requested_ignored,
     lease_owner: mode.lease_owner,
     lane_routing: actionLanes(action),
+    ...(options.backgroundApp === true ? { occupancy: 'app', background_app: true, foreground_activated: false, physical_delivery_used: false, system_cursor_moved: false } : {}),
   };
 
   /**
@@ -5724,8 +5940,8 @@ async function dispatchComputerUse(action, options) {
    * hidden desktop. Actions the route does not carry (`observe`, `capture_screen`, `sequence`)
    * fall through to the refusals they already had.
    */
-  const hiddenRoute = hiddenRouteActive(options);
-  if (options.virtualDesktopOnly && !hiddenRoute) {
+  const hiddenRoute = options.backgroundApp === true ? null : hiddenRouteActive(options);
+  if (options.virtualDesktopOnly && !hiddenRoute && options.backgroundApp !== true) {
     return failure(action, 'virtual_desktop_required', 'This session must own a running hidden desktop.', {
       action_applied: false, fallback_to_real_delivery: false,
     });
@@ -5734,7 +5950,7 @@ async function dispatchComputerUse(action, options) {
     const routed = await hiddenDesktopAction(action, options, mode, header, hiddenRoute);
     if (routed) return routed;
   }
-  if (options.virtualDesktopOnly) {
+  if (options.virtualDesktopOnly && options.backgroundApp !== true) {
     return failure(action, 'unsupported_virtual_desktop_action', 'The hidden desktop does not support this action.', {
       action_applied: false, fallback_to_real_delivery: false,
     });
@@ -6548,7 +6764,7 @@ function modeReport(action, options) {
       refused_by_name: ['sweep (sweep_unsupported_on_hidden_desktop: the system keeps no pointer on a hidden desktop, so relative motion has nowhere to land; measured 0 raw packets from a 300 px injection)'],
       starts_a_process_when_asked: true,
       started_at_module_load: false,
-      transport: 'json lines over the resident agent\'s own named pipe, direct reads and input, Windows lane for lifecycle',
+      transport: 'json lines over the resident agent\'s own named pipe, direct reads and keystrokes, Windows lane for lifecycle',
       reach: 'the agent lives on the hidden desktop and acts only on that desktop by posting window messages: no cross-desktop call is made by this module and this desktop is never acted on. Relative pointer motion is never routed there by the system, so sweep is refused by name',
       ownership: 'the agent creates a job with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and assigns itself, so every process it launches is a member by inheritance',
       teardown: 'takeover_stop exits the agent, measures that the agent and every hosted pid are gone, and asks whether the desktop is still openable',
