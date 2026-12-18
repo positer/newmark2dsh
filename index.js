@@ -57,6 +57,7 @@ import { RELEASE_AGE_KEY, SELF_PACKAGE, ensureSelfExemption, locateProfileDir } 
 import { durableState } from './lib/durable-state.js';
 import { AUTO_UPDATE_DELAY_MS, readAutoUpdateState, runAutoUpdate } from './lib/auto-update.js';
 import { causeChain, createErrorLog, describeError } from './lib/errors.js';
+import { createWorkspaceRagToolDefinitions } from './lib/workspace-rag-tools.js';
 import { installOfficialCuOverlay } from './components/computeruse/lib/official-cu-overlay.js';
 import {
   MODEL_ID_FIELD,
@@ -197,7 +198,7 @@ export const name = 'newmark-core';
 // no such thing as defensive access — the property read itself is the throw. A guard
 // around the *call* did not help, because the throw happened one line earlier, at the
 // read, escaped the route handler, and ended the Host process with exit code 1.
-export const inject = ['webServer'];
+export const inject = ['tools', 'workingDirectory', 'webServer'];
 
 /**
  * The components this row loads itself. Paths, so nothing has to resolve packages.
@@ -911,6 +912,17 @@ export function apply(ctx, config) {
   // imports of files that ship inside this package, so no package manager has to
   // resolve anything and the profile needs no state of its own.
   if (config?.compose === true) {
+    // Workspace RAG active tools are global to every preset/session: only the passive
+    // push and mandatory closing hook are preset-scoped (components/workspace-rag).
+    for (const definition of createWorkspaceRagToolDefinitions({
+      workingDirectory: ctx.workingDirectory,
+      logger: ctx.logger,
+    })) {
+      ctx.effect(
+        () => ctx.tools.register(definition),
+        'newmark-workspace-rag-tool-' + definition.name,
+      );
+    }
     for (const [name, component] of Object.entries(COMPONENTS)) {
       ctx.effect(
         () => {

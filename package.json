@@ -1,16 +1,17 @@
 {
   "name": "newmark2dsh",
-  "version": "0.3.121",
+  "version": "0.3.123",
   "type": "module",
-  "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库。",
+  "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（被动推送、主动查询、主动记忆与强制收尾回录）。",
   "meta": {
     "title": "Newmark Core",
-    "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库。"
+    "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（被动推送、主动查询、主动记忆与强制收尾回录）。"
   },
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./workspace-rag": "./components/workspace-rag/index.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -59,7 +60,8 @@
     "deepseek-harness",
     "newmark",
     "memorylab",
-    "computeruse"
+    "computeruse",
+    "workspace-rag"
   ],
   "publishConfig": {
     "access": "public",

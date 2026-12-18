@@ -1,0 +1,15 @@
+{
+  "name": "newmark2dsh-workspace-rag",
+  "version": "0.3.123",
+  "private": true,
+  "type": "module",
+  "description": "Newmark Core component: workspace-scoped RAG memory store and retrieval index, preset-scoped passive half / closing hook for Dev/rDev, and shared runtime for globally registered workspace_rag_* active tools.",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/*.js"
+  ]
+}
