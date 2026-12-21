@@ -103,7 +103,7 @@
       config:
         id: dev
         name: Dev
-        description: 'PTC 模式 + 项目管理 + 创造模式内核修改权限：读取并维护 README.md、OVERVIEW.md、taste.md 与 archive/ 的最新状态，并在工作区独立的 RAG 记忆（.newmark-rag/）中被动召回、主动查询/记忆、强制收尾回录且不干扰 MemoryLab 全局记忆；具备时间上下文、定时任务与 Office 文档能力，可运行时检查 DSH 组合、开发与持久化管理插件、读取插件市场并管理 Agent 预设。'
+        description: 'PTC 模式 + 项目管理 + 创造模式内核修改权限：读取并维护 README.md、OVERVIEW.md、taste.md 与 archive/ 的最新状态，并在工作区独立的 RAG 记忆（.newmark-rag/）中降噪检索、用户请求被动推送、思考期自主召回、主动查询/记忆与强制收尾回录且不干扰 MemoryLab 全局记忆；具备时间上下文、定时任务与 Office 文档能力，可运行时检查 DSH 组合、开发与持久化管理插件、读取插件市场并管理 Agent 预设。'
         order: 2.5
         plugins:
           # --- dev identity: this is where the extra constraints live ---------
@@ -139,7 +139,8 @@
 
                 Every piece of work here is reviewed by Gemini and Claude Code, so leave it reviewable: keep the diff tight, keep naming and structure consistent with `taste.md`, and state what you changed, why, and how you verified it.
           # --- Workspace RAG memory: workspace-scoped, preset-only ------------
-          # Passive push, active query/memory tools and mandatory closing write-back.
+          # Noise-filtered passive push, autonomous thinking recall, protocol and
+          # mandatory closing write-back; five active tools are globally registered.
           # Store is <workspace>/.newmark-rag, independent of MemoryLab's global store.
           - id: workspace-rag
             name: 'newmark2dsh/workspace-rag'
@@ -331,7 +332,7 @@
       config:
         id: rdev
         name: rDev
-        description: 'restricted developer：与 Dev 完全相同的 PTC 模式 + 项目管理（README/OVERVIEW/taste/archive 立档协议）与工作区独立的 RAG 记忆（.newmark-rag/：被动召回、主动查询/记忆、强制收尾回录，不干扰 MemoryLab 全局记忆）、时间上下文、定时任务与 Office 文档能力，但没有创造模式内核修改权限——不检查运行时 DSH 组合、不持久化管理插件、不读取插件市场、不加载组合开发指引。'
+        description: 'restricted developer：与 Dev 完全相同的 PTC 模式 + 项目管理（README/OVERVIEW/taste/archive 立档协议）与工作区独立的 RAG 记忆（.newmark-rag/：降噪检索、用户请求被动推送、思考期自主召回、主动查询/记忆、强制收尾回录，不干扰 MemoryLab 全局记忆）、时间上下文、定时任务与 Office 文档能力，但没有创造模式内核修改权限——不检查运行时 DSH 组合、不持久化管理插件、不读取插件市场、不加载组合开发指引。'
         order: 2.6
         plugins:
           - id: persona
@@ -366,7 +367,8 @@
 
                 Every piece of work here is reviewed by Gemini and Claude Code, so leave it reviewable: keep the diff tight, keep naming and structure consistent with `taste.md`, and state what you changed, why, and how you verified it.
           # --- Workspace RAG memory: workspace-scoped, preset-only ------------
-          # Passive push, active query/memory tools and mandatory closing write-back.
+          # Noise-filtered passive push, autonomous thinking recall, protocol and
+          # mandatory closing write-back; five active tools are globally registered.
           # Store is <workspace>/.newmark-rag, independent of MemoryLab's global store.
           - id: workspace-rag
             name: 'newmark2dsh/workspace-rag'

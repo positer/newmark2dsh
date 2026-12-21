@@ -1,11 +1,11 @@
 {
   "name": "newmark2dsh",
-  "version": "0.3.123",
+  "version": "0.3.124",
   "type": "module",
-  "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（被动推送、主动查询、主动记忆与强制收尾回录）。",
+  "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（降噪检索、被动推送、思考期自主召回、主动查询、主动记忆与强制收尾回录）。",
   "meta": {
     "title": "Newmark Core",
-    "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（被动推送、主动查询、主动记忆与强制收尾回录）。"
+    "description": "Newmark Core for DeepSeek Harness：MemoryLab、ComputerUse、Agent API、NewMate 陪伴内核与 heartBeat 重启投递，五个独立开关，共用 ~/.Newmark 用户库；Dev/rDev 预设另带工作区独立的 RAG 记忆（降噪检索、被动推送、思考期自主召回、主动查询、主动记忆与强制收尾回录）。"
   },
   "icon": "./icon.svg",
   "exports": {
