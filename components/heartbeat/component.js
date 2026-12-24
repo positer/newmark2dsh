@@ -5,6 +5,7 @@ import { durableState } from '../../lib/durable-state.js';
 import { createRestartController, probeDesktop } from '../../lib/core-restart.js';
 import { currentConversation, deliverConversation, conversationModel } from '../../lib/conversation-delivery.js';
 import { createErrorLog } from '../../lib/errors.js';
+import { createNativeAutoResumeBridge, NATIVE_AUTO_RESUME_OWNER, NATIVE_AUTO_RESUME_PRIORITY, NATIVE_AUTO_RESUME_SERVICE, NATIVE_DISCOVERY_GRACE_MS } from './lib/native-auto-resume.js';
 
 /* The continuation an auto-covered conversation receives. It is deliberately the same text for
  * every session: the barrier promises "nobody is dropped", not "somebody guessed your next step",
@@ -121,7 +122,7 @@ const ADOPT_LIMIT = 8;
  * second copy of it, free to drift. */
 export const RESTART_DEFAULT_PROMPT = 'DSH已重启，继续完成当前任务';
 
-export function createHeartBeat({ root, agents, goals = () => null, locale = () => 'zh', controller, probe, pid = process.pid, version, logger, now = Date.now }) {
+export function createHeartBeat({ root, agents, goals = () => null, nativeAutoResume = () => null, nativeAbsentGraceMs = 0, locale = () => 'zh', controller, probe, pid = process.pid, version, logger, now = Date.now }) {
   const getLocale = typeof locale === 'function' ? locale : () => (locale || 'zh');
   controller ||= createRestartController(root, { locale: getLocale });
   probe ||= () => probeDesktop(getLocale());
@@ -155,6 +156,105 @@ export function createHeartBeat({ root, agents, goals = () => null, locale = () 
     }
     s.schema = 3;
   });
+
+  /* Native auto-resume owns recovery of the turns the previous process interrupted. The bridge
+   * follows its public Host API (`sessionAutoResume.watch/decide`) rather than reading native storage.
+   * Its observation is persisted per boot; a heartbeat continuation that native owns is delegated
+   * (or, for an awaiting candidate, handed to native.decide) and is never followed up directly too. */
+  const nativeResume = typeof nativeAutoResume === 'function' ? nativeAutoResume : () => nativeAutoResume;
+  const nativeBridge = createNativeAutoResumeBridge({
+    getService: nativeResume,
+    now,
+    onUpdate: snapshot => {
+      if (stopped) return;
+      store.change(s => {
+        s.nativeAutoResume = {
+          ...snapshot, bootPid: pid, priority: NATIVE_AUTO_RESUME_PRIORITY, service: NATIVE_AUTO_RESUME_SERVICE,
+          delegated: Array.isArray(s.nativeAutoResume?.delegated) ? s.nativeAutoResume.delegated : [],
+        };
+        s.schema = 3;
+      });
+    },
+    onError: failure => failures.record({ where: 'heartbeat/native-auto-resume', code: failure.code, message: failure.message, fields: { service: NATIVE_AUTO_RESUME_SERVICE } }),
+  });
+  /* Attach at mount, not at the first two-second tick: the recovery view must be authoritative before
+   * any due heartbeat continuation can be delivered. If the optional service is absent this simply
+   * records the legacy state; a later mount is picked up by the next tick's ensure(). */
+  nativeBridge.ensure();
+  const nativeSnapshot = () => {
+    const stored = store.read().nativeAutoResume;
+    if (stored && stored.bootPid === pid) return stored;
+    return { ...nativeBridge.snapshot(), bootPid: pid, delegated: stored?.delegated || [] };
+  };
+  const nativeDisposition = sessionId => {
+    const snapshot = nativeBridge.snapshot();
+    if (!snapshot.available && !snapshot.everAvailable) {
+      /* Native is still mounting: absence now is not evidence it will not own the task. */
+      if (nativeAbsentGraceMs > 0 && snapshot.unavailableSince !== null && now() - snapshot.unavailableSince < nativeAbsentGraceMs) return { mode: 'defer', reason: 'native_service_initializing' };
+      return { mode: 'legacy' };
+    }
+    if (!snapshot.ready) return { mode: 'defer', reason: snapshot.phase };
+    const entry = nativeBridge.entryOf(sessionId);
+    if (!entry) return { mode: 'deliver' };
+    if (entry.removedAt) return { mode: 'delegated', reason: 'dismissed', entry };
+    if (entry.status === 'awaiting-decision') return { mode: 'defer', reason: 'native_manual_choice', entry };
+    return { mode: 'delegated', reason: entry.status, entry };
+  };
+  const recordNativeDelegation = (tasks, status, detail = {}) => {
+    const ids = new Set(tasks.map(task => task.id));
+    store.change(s => {
+      if (!s.nativeAutoResume || s.nativeAutoResume.bootPid !== pid) s.nativeAutoResume = { ...nativeBridge.snapshot(), bootPid: pid, delegated: [] };
+      s.nativeAutoResume.delegated ||= [];
+      for (const task of tasks) {
+        if (!s.nativeAutoResume.delegated.some(receipt => receipt.id === task.id)) {
+          s.nativeAutoResume.delegated.push({ id: task.id, destination: task.destination, at: now(), to: NATIVE_AUTO_RESUME_OWNER, status });
+        }
+      }
+      s.tasks = s.tasks.filter(task => !ids.has(task.id));
+      s.schema = 3;
+    });
+  };
+  const refreshNativeDelegations = () => {
+    const stored = store.read().nativeAutoResume;
+    if (!stored?.delegated?.length || !nativeBridge.snapshot().ready) return;
+    const changed = [];
+    for (const receipt of stored.delegated) {
+      const entry = nativeBridge.entryOf(receipt.destination); if (!entry) continue;
+      const next = { ...receipt };
+      if (entry.removedAt) { if (next.status !== 'dismissed' && next.status !== 'resumed') { next.status = 'dismissed'; next.removedAt = entry.removedAt; } }
+      else if (!(next.status === 'requested' && entry.status === 'awaiting-decision')) { next.status = entry.status; if (entry.error) next.error = entry.error; if (entry.errorCode) next.errorCode = entry.errorCode; }
+      if (JSON.stringify(next) !== JSON.stringify(receipt)) changed.push(next);
+    }
+    if (!changed.length) return;
+    store.change(s => {
+      if (!s.nativeAutoResume?.delegated?.length) return;
+      s.nativeAutoResume.delegated = s.nativeAutoResume.delegated.map(receipt => changed.find(item => item.id === receipt.id) || receipt);
+      s.schema = 3;
+    });
+  };
+  /* Runs before any heartbeat continuation is delivered. Returns consumed task ids so a committing
+   * restart intent can close with a delivery account that includes native-delegated continuations. */
+  const reconcileNativeAutoResume = async () => {
+    nativeBridge.ensure();
+    const snapshot = nativeBridge.snapshot();
+    if (!snapshot.ready) return [];
+    const due = store.read().tasks.filter(task => task.status === 'armed' && task.restartPid !== pid);
+    const consumed = [];
+    for (const sessionId of new Set(due.map(task => task.destination))) {
+      const tasks = due.filter(task => task.destination === sessionId);
+      const entry = nativeBridge.entryOf(sessionId); if (!entry) continue;
+      if (entry.removedAt) { recordNativeDelegation(tasks, 'dismissed', { entry }); consumed.push(...tasks.map(task => task.id)); continue; }
+      if (entry.status === 'awaiting-decision') {
+        const answer = await nativeBridge.requestResume([sessionId]);
+        if (answer.ok) { recordNativeDelegation(tasks, 'requested', { entry }); consumed.push(...tasks.map(task => task.id)); }
+        else { failures.record({ where: 'heartbeat/native-auto-resume', code: answer.code || 'decide_failed', message: answer.error || 'native resume decision failed', fields: { sessionId } }); }
+        continue;
+      }
+      recordNativeDelegation(tasks, entry.status, { entry }); consumed.push(...tasks.map(task => task.id));
+    }
+    refreshNativeDelegations();
+    return consumed;
+  };
 
   /* ------------------------------------------------------------------ participants --- */
   // "Running conversation" is read from the host, never from a caller's argument: a barrier whose
@@ -366,10 +466,28 @@ const refreshed = refreshStaleContinuations();
  * 'armed' therefore stops exactly when it is still needed. */
 const settledSessions = new Set(record.events.filter((event) => event.kind === 'settled').map((event) => event.sessionId));
 let resumedNow = 0;
+const nativePendingSessions = [];
 for (const entry of candidates) {
   if (settledSessions.has(entry.sessionId)) continue;
   const found = (live || []).find((candidate) => candidate.view.sessionId === entry.sessionId);
   const settle = (kind, reason, extra = {}) => record.events.push({ at: now(), sessionId: entry.sessionId, kind, reason, ...extra });
+  /* Native recovery outranks this component's goal re-arm. An awaiting native candidate is a
+   * manual choice not yet made: do not revive its goal round behind the recovery card. Once native
+   * has been told to continue (or auto policy queued it), re-arming is allowed. A dismissal or
+   * native failure is terminal for this boot and is recorded, never silently turned into a retry. */
+  const nativeEntry = nativeBridge.snapshot().ready ? nativeBridge.entryOf(entry.sessionId) : null;
+  if (nativeEntry) {
+    if (nativeEntry.status === 'awaiting-decision') {
+      if (nativeEntry.removedAt) { record.skipped.push({ sessionId: entry.sessionId, reason: 'native_auto_resume_dismissed', phase_before: entry.phase_before }); settle('settled', 'native_auto_resume_dismissed'); continue; }
+      nativePendingSessions.push(entry.sessionId);
+      continue;
+    }
+    if (nativeEntry.status === 'failed') {
+      record.skipped.push({ sessionId: entry.sessionId, reason: 'native_auto_resume_failed', phase_before: entry.phase_before, errorCode: nativeEntry.errorCode || null }); settle('settled', 'native_auto_resume_failed'); continue;
+    }
+    /* queued/resuming/resumed may lose their LIVE item when a resume is superseded or its report is
+     * closed after the fact; native already accepted that continuation, so goal re-arm still follows it. */
+  }
   if (!found) {
     /* Not loaded yet: a reason only once the window is over, otherwise it is still coming. */
     if (now() > record.deadline) { record.skipped.push({ sessionId: entry.sessionId, reason: 'agent_not_loaded', phase_before: entry.phase_before }); settle('settled', 'agent_not_loaded'); }
@@ -411,7 +529,12 @@ record.refreshed_continuations = (record.refreshed_continuations || 0) + refresh
 record.agents_loaded = (live || []).length;
 record.agents_expected = candidates.length;
 record.attempts = goalRestoreAttempts + 1;
+record.native_pending = nativePendingSessions;
+record.native_pending_count = nativePendingSessions.length;
 const allSettled = candidates.every((entry) => settledSessions.has(entry.sessionId));
+/* The settle window belongs to heartbeat's re-arm, not to how long the person takes to choose in
+ * the native recovery card. Keep the receipt open while native is explicitly awaiting that choice. */
+if (nativePendingSessions.length > 0) record.deadline = now() + GOAL_RESTORE_WINDOW_MS;
 if (allSettled) { record.settled = true; record.closed_reason = 'all_sessions_settled'; }
 else if (now() > record.deadline) { record.settled = true; record.closed_reason = 'window_elapsed'; }
 store.change((s) => { s.schema = 3; if (s.goalSnapshot && !s.goalSnapshot.appliedAt) s.goalSnapshot = { ...s.goalSnapshot, appliedAt: now() }; s.goalRestore = record; });
@@ -449,6 +572,8 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
       intent: intent ? progressOf(intent) : null,
       /* What the LAST restart did to goals, so a caller can ask instead of guessing. */
       goal_restore: store.read().goalRestore || null,
+      /* Native DSH session recovery takes priority; heartbeat continuations yield to it. */
+      native_auto_resume: nativeSnapshot(),
     };
   };
 
@@ -751,7 +876,7 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
    * because "this armed task is over, and here is why" is the fact a reader of the queue needs. */
   const status = () => {
     const state = store.read();
-    return { ...state, tasks: state.tasks || [], receipts: state.receipts || [], terminated: state.terminated || [] };
+    return { ...state, tasks: state.tasks || [], receipts: state.receipts || [], terminated: state.terminated || [], nativeAutoResume: nativeSnapshot() };
   };
 
   /* -------------------------------------------------------------------- delivery --- */
@@ -807,7 +932,7 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
   }
 
   return {
-    state: status, schedule, stop() { stopped = true; },
+    state: status, schedule, stop() { stopped = true; nativeBridge.stop(); },
     prepare: targetVersion => controller.prepare(targetVersion),
     async restart(ticket, update = false, options = {}) {
       const goalSnapshot = captureGoalSnapshot(update ? 'update' : 'immediate');
@@ -924,10 +1049,19 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
     async tick() {
       if (pumping || stopped) return; pumping = true;
       const delivered = [];
+      /* Native recovery decides first. Only heartbeat registrations already armed by a previous
+       * process are reconciled here; a task scheduled for a future restart (restartPid === pid) is
+       * not due and must stay untouched in the current boot's native view. */
+      try { delivered.push(...await reconcileNativeAutoResume()); }
+      catch (error) { failures.record({ where: 'heartbeat/native-auto-resume', code: error?.code || 'reconcile_failed', message: String(error?.message || error) }); }
       /* BEFORE delivering anything: re-arm the goals that were running when we went down. The
        * continuation a conversation receives may tell it to work, but the host will not continue a
        * goal round on its own until the goal is armed again, and no model turn can arm it. */
-      try { restoreGoalSnapshot(); } catch (error) { failures.record({ where: 'heartbeat/goal-restore', code: 'restore_failed', message: String(error?.message || error) }); }
+      const native = nativeBridge.snapshot();
+      const nativeStarting = nativeAbsentGraceMs > 0 && !native.available && !native.everAvailable && native.unavailableSince !== null && now() - native.unavailableSince < nativeAbsentGraceMs;
+      if ((!native.available || native.ready) && !nativeStarting) {
+        try { restoreGoalSnapshot(); } catch (error) { failures.record({ where: 'heartbeat/goal-restore', code: 'restore_failed', message: String(error?.message || error) }); }
+      }
       try {
         /* Adopted continuations have no restart helper behind them: this boot IS the new process.
          * Deliver once, then consume the record; a failure is counted like any other and the task is
@@ -939,6 +1073,7 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
          * longer understands. */
         for (const task of store.read().tasks.filter(t => t.destination === 'newmate')) terminateTask(task, 'newmate_decoupled', task.failures || 0);
         for (const task of store.read().tasks.filter(t => t.status === 'armed' && !t.folder)) {
+          if (['defer', 'delegated'].includes(nativeDisposition(task.destination).mode)) continue;
           try {
             await deliverConversation(agents(), task.destination, task);
             delivered.push(task.id);
@@ -950,6 +1085,7 @@ return { state: record.settled ? 'settled' : 'watching', receipt: record, resume
           }
         }
         for (const task of store.read().tasks.filter(t => t.status === 'armed' && t.restartPid !== pid)) {
+          if (['defer', 'delegated'].includes(nativeDisposition(task.destination).mode)) continue;
           /* One FAILED delivery attempt, counted in the durable record. At DELIVERY_FAILURE_LIMIT the
            * task is terminated instead of retried: either the restart happened and the delivery keeps
            * failing, or the helper reported failure and no restart is coming. A task that is merely

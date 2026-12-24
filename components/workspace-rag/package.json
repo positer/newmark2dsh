@@ -1,6 +1,6 @@
 {
   "name": "newmark2dsh-workspace-rag",
-  "version": "0.3.125",
+  "version": "0.3.128",
   "private": true,
   "type": "module",
   "description": "Newmark Core component: workspace-scoped RAG memory store and noise-filtered lexical retrieval index, Dev/rDev preset-scoped passive push, autonomous thinking recall and closing hook, plus shared runtime for globally registered workspace_rag_* active tools.",

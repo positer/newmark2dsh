@@ -3251,62 +3251,72 @@ function readPageGlobals() {
          * PLUGIN_ROWS_CSS below, which the plugin mount renders and the other does not.
          * ========================================================================== */
         const CONFIG_CSS = `
-    /* width:100% + min-width:0: the six-row grid's intrinsic width is wide, and as an auto-sized
-       child of the NewMate pane it grew past the pane and got clipped on the right (measured from
-       a capture: the second card and the hero mark were cut at the window edge). The plugin seat
-       is already narrower than max-width, so this changes nothing there. */
-    .nmc-page{display:flex;flex-direction:column;gap:26px;width:100%;max-width:1060px;min-width:0;margin:0 auto;padding:4px 2px 28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-14);box-sizing:border-box}
+    /* The seat gives the width; this page never assumes the viewport equals its available space.
+       DSH 0.4's UnifiedPluginDetail is a 960px two-column grid: minmax(0,1fr) + a 260px rail with
+       a 64px column gap, so the embedded config seat is ~636px, not the ~905px the old page was
+       measured in. After 740px the host collapses the rail and the seat can widen again. Making
+       .nmc-page an inline-size container lets every reflow below follow the space it truly gets,
+       in either the plugin seat or the NewMate pane. width:100% + min-width:0 also keeps a flex or
+       grid parent from sizing to our intrinsic content. */
+    .nmc-page{display:flex;flex-direction:column;gap:22px;width:100%;max-width:1060px;min-width:0;margin:0 auto;padding:2px 0 28px;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-14);box-sizing:border-box;container:nmc-page / inline-size}
     .nmc-page *,.nmc-page *::before,.nmc-page *::after{box-sizing:border-box}
-    .nmc-hero{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding:6px 0 20px;border-bottom:1px solid var(--dsw-alias-border-l1)}
-    .nmc-hero-copy{display:grid;gap:6px;min-width:0}
+    .nmc-hero{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding:4px 0 18px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+    .nmc-hero-copy{display:grid;gap:5px;min-width:0}
     .nmc-title{margin:0;font:var(--dsw-font-l-20);letter-spacing:-.01em}
-    .nmc-subtitle{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary)}
+    .nmc-subtitle{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary);text-wrap:pretty}
     .nmc-hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto}
-    .nmc-hero-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);flex:0 0 auto}
+    .nmc-hero-mark{display:grid;place-items:center;width:42px;height:42px;border-radius:13px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);flex:0 0 auto}
     .nmc-mark{font:var(--dsw-font-l-20);color:var(--dsw-alias-label-primary)}
-    .nmc-section{display:grid;gap:12px}
-    .nmc-section-head{display:grid;gap:3px}
+    .nmc-section{display:grid;gap:12px;min-width:0}
+    .nmc-section-head{display:grid;gap:4px;min-width:0}
     .nmc-section-title{margin:0;font:var(--dsw-font-s-strong-14);color:var(--dsw-alias-label-primary)}
-    .nmc-section-note{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary)}
-    /* TWO COLUMNS, NOT auto-fit. The plugin seat and the NewMate panel are containers of
-       different widths (measured: 905 and ~1040 CSS px), and an auto-fit list turned that
-       difference into three columns on one page and two on the other — the same catalogue
-       laid out differently on the two mounts. The column count is the format's decision, so
-       it is fixed here and only the narrow breakpoint below changes it. */
-    .nmc-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-    .nmc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;align-items:stretch}
-    .nmc-stack{display:grid;gap:12px}
-    .nmc-row{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;grid-template-areas:"dot name state action" "dot role state action" "dot note note note";align-items:start;gap:3px 10px;padding:13px 14px;min-height:96px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-section-note{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);text-wrap:pretty}
+    /* Mobile-first, then two columns only when this page itself has >=550px. The old fixed
+       two columns assumed a ~820px stage; inside DSH 0.4's 636px seat the sidebar left only
+       ~392px, turning each component into a 191px tower. A single card still spans the row. */
+    .nmc-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+    .nmc-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch;min-width:0}
+    .nmc-stack{display:grid;gap:12px;min-width:0}
+    /* The identity and its state/action sit on the first line; role and note span the rest
+       of the card. The action is explicitly wrapped in ConfigRow (.nmc-row-action) so it
+       owns a named area instead of relying on grid auto-placement. */
+    .nmc-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto auto;grid-template-areas:"dot name state action" "dot role role role" "dot note note note";align-items:start;gap:3px 10px;min-width:0;padding:14px;min-height:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-row:hover{border-color:var(--dsw-alias-border-l2)}
-    .nmc-dot{grid-area:dot;width:8px;height:8px;margin-top:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
-    .nmc-dot-on{background:var(--dsw-alias-state-success-primary)}
-    .nmc-dot-pending{background:var(--dsw-alias-state-warn-primary)}
+    .nmc-dot{grid-area:dot;width:8px;height:8px;margin-top:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary);box-shadow:0 0 0 3px var(--dsw-alias-interactive-bg-hover)}
+    .nmc-dot-on{background:var(--dsw-alias-state-success-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-success-primary) 18%,transparent)}
+    .nmc-dot-pending{background:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent)}
     .nmc-row-name{grid-area:name;font:var(--dsw-font-s-strong-14);color:var(--dsw-alias-label-primary)}
-    .nmc-row-role{grid-area:role;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary)}
+    .nmc-row-role{grid-area:role;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;text-wrap:pretty}
     /* align-self:start, not center: the row's cells are top-aligned, and a centred pill sat
        26 px below its own button (measured) — two labels for one state on two different
        lines. Both sit on the name line, at every row height. */
-    .nmc-row-state{grid-area:state;font:var(--dsw-font-xxxs-strong-11);color:var(--dsw-alias-label-secondary);padding:3px 7px;border-radius:6px;background:var(--dsw-alias-interactive-bg-hover);white-space:nowrap;align-self:start;margin-top:1px}
-    .nmc-row-note{grid-area:note;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;margin-top:2px}
-    .nmc-card{display:flex;flex-direction:column;gap:10px;min-width:0;padding:18px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-row-state{grid-area:state;align-self:start;justify-self:end;font:var(--dsw-font-xxxs-strong-11);line-height:16px;color:var(--dsw-alias-label-secondary);padding:3px 8px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);white-space:nowrap;margin-top:0}
+    .nmc-row-action{grid-area:action;align-self:start;justify-self:end;display:inline-flex;align-items:center;min-width:0}
+    .nmc-row-note{grid-area:note;font:var(--dsw-font-xxxs-11);line-height:16px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;text-wrap:pretty}
+    .nmc-card{display:flex;flex-direction:column;gap:12px;min-width:0;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-card:hover{border-color:var(--dsw-alias-border-l2)}
     .nmc-card-warn{border-color:var(--dsw-alias-state-warn-primary)}
     .nmc-card-category{font:var(--dsw-font-xxxs-strong-11);letter-spacing:.08em;color:var(--dsw-alias-label-tertiary)}
     .nmc-card-title{margin:0;font:var(--dsw-font-s-strong-14);color:var(--dsw-alias-label-primary)}
-    .nmc-card-copy{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary)}
+    .nmc-card-copy{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary);text-wrap:pretty}
+    .nmc-card .newmate-size-control{width:100%;max-width:480px;padding:0}
+    .nmc-card .newmate-size-heading{margin-bottom:14px}
     .nmc-card-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
-    .nmc-field{display:grid;gap:6px;min-width:0}
+    .nmc-field{display:grid;gap:7px;min-width:0}
     .nmc-field-label{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary)}
     .nmc-field-control{display:flex;align-items:center;gap:8px;min-width:0}
-    .nmc-field-inline{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+    .nmc-field-inline{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 14px}
     .nmc-field-inline .nmc-field-hint{grid-column:1 / -1}
-    .nmc-field-hint{margin:0;font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
-    .nmc-row-fields{display:grid;gap:12px;margin-top:2px}
-    .nmc-note{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
+    .nmc-field-hint{margin:0;font:var(--dsw-font-xxxs-11);line-height:16px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
+    .nmc-row-fields{display:grid;gap:14px;margin-top:2px;min-width:0}
+    .nmc-note{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;text-wrap:pretty}
     .nmc-note-warn{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-warn-primary);overflow-wrap:anywhere}
     .nmc-note-error{margin:0;font:var(--dsw-font-xxs-12);color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
-    .nmc-rule{margin:2px 0;border:0;border-top:1px solid var(--dsw-alias-border-l1)}
-    .nmc-switch{display:inline-flex;align-items:center;gap:8px;padding:4px 10px 4px 4px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;white-space:nowrap}
+    .nmc-rule{margin:3px 0;border:0;border-top:1px solid var(--dsw-alias-border-l1)}
+    /* A compact control, not a full-row bar: justify-self keeps the pill at its content width
+       in the grid and flex parents alike. Checked state warms only the surface, with the
+       success colour carried by the theme token in both themes. */
+    .nmc-switch{display:inline-flex;align-items:center;justify-self:start;align-self:start;gap:9px;min-height:34px;padding:5px 12px 5px 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;white-space:nowrap;transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),background var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-switch:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
     .nmc-switch:disabled{opacity:.45;cursor:default}
     .nmc-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
@@ -3314,20 +3324,21 @@ function readPageGlobals() {
     .nmc-switch-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsw-alias-label-primary);transition:transform var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-switch[aria-checked="true"] .nmc-switch-track{background:var(--dsw-alias-state-success-primary)}
     .nmc-switch[aria-checked="true"] .nmc-switch-knob{transform:translateX(12px)}
-    .nmc-select{min-width:0;flex:1 1 auto;min-height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12)}
+    .nmc-switch[aria-checked="true"]{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,var(--dsw-alias-bg-layer-2))}
+    .nmc-select{min-width:0;flex:1 1 auto;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-select:disabled{opacity:.55;cursor:default}
     .nmc-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-    .nmc-number{width:88px;min-height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);font-variant-numeric:tabular-nums}
+    .nmc-number{width:88px;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-12);font-variant-numeric:tabular-nums;transition:border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
     .nmc-number:disabled{opacity:.55;cursor:default}
     .nmc-number:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
     .nmc-unit{font:var(--dsw-font-xxxs-11);color:var(--dsw-alias-label-tertiary)}
-    .nmc-action{min-height:32px;padding:0 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;white-space:nowrap}
-    .nmc-action:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+    .nmc-action{min-height:34px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12);cursor:pointer;white-space:nowrap;transition:background var(--ds-transition-duration-fast) var(--ds-ease-in-out),border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out)}
+    .nmc-action:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l2)}
     .nmc-action:disabled{opacity:.45;cursor:default}
     .nmc-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
     .nmc-action-primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:transparent}
     .nmc-action-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
-    .nmc-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .nmc-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
     /* The NewMate mount's shell. The plugin page arrives inside the plugin manager's own
        scrolling page; the NewMate panel has none, so without this the page was the direct child
        of a pane that sizes to content. Same padding as the settings page it replaces. */
@@ -3360,10 +3371,55 @@ function readPageGlobals() {
     .nmc-page .nmc-subtab:hover{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
     .nmc-page .nmc-subtab[aria-selected="true"]{background:var(--dsw-alias-interactive-bg-active);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);font:var(--dsw-font-xxs-strong-12)}
     .nmc-page .nmc-subtab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-    .nmc-card .newmate-size-control{width:100%;padding:0}
-    .nmc-card .newmate-size-heading{margin-bottom:14px}
-    @media(max-width:720px){.nmc-shell{grid-template-columns:1fr;gap:14px}.nmc-nav{position:static;padding:8px}.nmc-list{grid-template-columns:1fr}}
-    @media(max-width:640px){.nmc-page{gap:22px}.nmc-title{font:var(--dsw-font-m-18)}.nmc-row{min-height:0;padding:12px}}
+    .nmc-select:hover:not(:disabled),.nmc-number:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+    /* DSH 0.4's plugin seat sits beside the host's own hero and rail. The page therefore stops
+       repeating a second full-size hero: this mount becomes a slim brand/toolbar, its four
+       domains become a horizontal strip, and the stage subtabs alone choose the leaf. The
+       NewMate mount keeps its vertical rail and full masthead above. Same controls, same
+       catalogue order, same selection state; only the chrome responds to the host's frame. */
+    .nmc-page[data-nmc-mount="plugin"]{gap:16px;padding:2px 0 24px}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-hero{align-items:center;gap:16px;padding:2px 0 14px}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-hero-copy{gap:3px}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-title{font:var(--dsw-font-s-strong-14);letter-spacing:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-subtitle{color:var(--dsw-alias-label-tertiary)}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-hero-mark{display:none}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-shell{display:flex;flex-direction:column;align-items:stretch;gap:14px;width:100%;min-width:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;width:100%;padding:4px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);position:static}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-nav-group{display:block;min-width:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-nav-l1{flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:0;min-height:36px;padding:8px 9px;border-radius:10px;color:var(--dsw-alias-label-secondary);text-align:center}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-nav-l1[data-active="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2)}
+    .nmc-nav-l1-summary{display:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--dsw-font-xxxs-11);line-height:16px;color:var(--dsw-alias-label-tertiary)}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-nav-l1[data-active="true"] .nmc-nav-l1-summary{color:var(--dsw-alias-label-secondary)}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-stage{gap:12px;min-width:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-stage-head{gap:10px;padding-bottom:0;border-bottom:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-section{gap:10px}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-section-head{gap:0}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-section-title{display:none}
+    .nmc-page[data-nmc-mount="plugin"] .nmc-section-note{color:var(--dsw-alias-label-secondary)}
+    @container nmc-page (min-width:550px){
+      .nmc-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    }
+    @container nmc-page (min-width:600px){
+      .nmc-page[data-nmc-mount="plugin"] .nmc-nav-l1{align-items:flex-start;gap:1px;padding:9px 12px;text-align:left}
+      .nmc-page[data-nmc-mount="plugin"] .nmc-nav-l1-summary{display:block}
+    }
+    @container nmc-page (max-width:720px){
+      .nmc-shell{grid-template-columns:minmax(0,1fr);gap:14px}
+      .nmc-nav{position:static;padding:8px}
+      .nmc-title{font:var(--dsw-font-m-18)}
+      .nmc-row{padding:13px}
+    }
+    @container nmc-page (max-width:540px){
+      .nmc-page[data-nmc-mount="plugin"] .nmc-hero{flex-direction:column;align-items:flex-start;gap:10px}
+    }
+    @container nmc-page (max-width:520px){
+      .nmc-field-inline{grid-template-columns:minmax(0,1fr);gap:7px}
+      .nmc-field-inline .nmc-field-hint{grid-column:auto}
+    }
+    @container nmc-page (max-width:340px){
+      .nmc-page[data-nmc-mount="plugin"] .nmc-subtitle{font:var(--dsw-font-xxxs-11);line-height:16px}
+      .nmc-page[data-nmc-mount="plugin"] .nmc-nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
 `;
         /**
          * The shell's own component rows, which this bundle's page replaces.
@@ -3413,9 +3469,9 @@ function readPageGlobals() {
         }
 
         /** The page frame every configuration surface is rendered inside. */
-        function ConfigPage({ title, subtitle, mark, actions, navigation, stageHead, sections, suppressRows }) {
+        function ConfigPage({ title, subtitle, mark, actions, navigation, stageHead, sections, suppressRows, mount }) {
           const body = Array.isArray(sections) ? sections.filter(Boolean) : [];
-          return h('section', { className: 'nmc-page', 'aria-label': title },
+          return h('section', { className: 'nmc-page', 'aria-label': title, 'data-nmc-mount': mount === 'plugin' ? 'plugin' : 'newmate' },
             h('style', null, CONFIG_CSS + NEWMATE_SLIDER_CSS + (suppressRows ? PLUGIN_ROWS_CSS : '')),
             h('header', { className: 'nmc-hero' },
               h('div', { className: 'nmc-hero-copy' },
@@ -3462,7 +3518,7 @@ function readPageGlobals() {
             h('span', { className: 'nmc-row-role' }, role),
             state ? h('span', { className: 'nmc-row-state' }, state) : null,
             h('span', { className: 'nmc-row-note' }, note),
-            action || null);
+            action ? h('span', { className: 'nmc-row-action' }, action) : null);
         }
 
         /** One labelled control. `inline` puts the label beside it instead of above. */
@@ -4144,16 +4200,18 @@ function readPageGlobals() {
         /**
          * The two mounts.
          *
-         * `suppressRows` is the only difference that is not prose: the shell's component rows
-         * exist on the plugin page and nowhere else, so only that mount renders the rule that
-         * hides them.
+         * `suppressRows` is the only difference in which shell rules are emitted: the shell's
+         * component rows exist on the plugin page and nowhere else, so only that mount renders
+         * the rule that hides them. The other difference is chrome, not content: ConfigSurface
+         * treats the plugin mount as an embedded seat (slim masthead + horizontal domain strip)
+         * and NewMate as a full pane (hero + vertical rail). Both drive the same catalogue.
          */
         const CONFIG_MOUNTS = {
           plugin: {
             title: 'Newmark2DSH',
             titleEn: 'Newmark2DSH',
-            subtitle: '按多级分类整理组件、模型、陪伴、通道与版本更新；与 NewMate 设置页共享同一份配置目录。',
-            subtitleEn: 'Manage components, approved model, companion, channels, and updates; shares the same menu with NewMate Settings.',
+            subtitle: '管理组件、模型、陪伴、通道与更新，与 NewMate 实时同步。',
+            subtitleEn: 'Components, model, companion, channels, and updates — synced with NewMate Settings.',
             suppressRows: true,
           },
           newmate: {
@@ -4169,6 +4227,11 @@ function readPageGlobals() {
         function ConfigSurface({ mount, core, companion, actions }) {
           const locale = useLocale();
           const spec = CONFIG_MOUNTS[mount] || CONFIG_MOUNTS.plugin;
+          // The plugin seat is the narrower embedded surface: DSH 0.4 puts its detail rail
+          // beside us, so the four domains are a horizontal strip and the stage tabs pick
+          // the leaf. The NewMate pane keeps its full vertical rail. One catalogue, one
+          // selection model, two deliberate navigation shapes for the space each receives.
+          const stripNavigation = mount === 'plugin';
           const model = { ...core, companion };
           const [activeId, setActiveId] = React.useState(CONFIG_SECTION_ORDER[0]);
           const [expandedGroups, setExpandedGroups] = React.useState(() =>
@@ -4190,11 +4253,12 @@ function readPageGlobals() {
 
           const clickGroup = group => {
             if (activeGroup.id !== group.id) {
-              setExpandedGroups(prev => (prev[group.id] ? prev : { ...prev, [group.id]: true }));
+              if (!stripNavigation) setExpandedGroups(prev => (prev[group.id] ? prev : { ...prev, [group.id]: true }));
               const remembered = lastInGroup[group.id];
               setActiveId(CONFIG_SECTIONS[remembered] ? remembered : group.items[0]);
               return;
             }
+            if (stripNavigation) return;
             if (group.items.length > 1) {
               setExpandedGroups(prev => ({ ...prev, [group.id]: prev[group.id] === false }));
             }
@@ -4215,12 +4279,14 @@ function readPageGlobals() {
                   className: 'nmc-nav-l1',
                   'data-config-group': group.id,
                   'data-active': isGroupActive ? 'true' : 'false',
-                  'aria-expanded': isExpanded,
+                  'aria-expanded': stripNavigation ? undefined : isExpanded,
                   onClick: () => clickGroup(group),
                 },
                   h('span', { className: 'nmc-nav-l1-title' }, groupTitle(group)),
-                  h('span', { className: 'nmc-nav-chevron', 'aria-hidden': true }, isExpanded ? '▾' : '▸')),
-                isExpanded
+                  stripNavigation
+                    ? h('span', { className: 'nmc-nav-l1-summary' }, tr(group.summary, group.summaryEn || group.summary, locale))
+                    : h('span', { className: 'nmc-nav-chevron', 'aria-hidden': true }, isExpanded ? '▾' : '▸')),
+                isExpanded && !stripNavigation
                   ? h('ul', { className: 'nmc-nav-l2-list' },
                       ...group.items.map(id => {
                         const item = CONFIG_SECTIONS[id];
@@ -4270,6 +4336,7 @@ function readPageGlobals() {
             subtitle: tr(spec.subtitle, spec.subtitleEn || spec.subtitle, locale),
             mark: h('span', { className: 'nmc-mark' }, 'N'),
             suppressRows: spec.suppressRows,
+            mount,
             actions: actions || [],
             navigation,
             stageHead,
