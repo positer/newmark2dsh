@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { conversationPaused, deliverConversation } from '../../../lib/conversation-delivery.js';
 import { newMateContext } from '../../../lib/newmate-context.js';
+import { workspaceDirectories } from './workspace-diff.js';
 
 /**
  * NewMate's four conversation-level tools: discover which conversations exist, start a NEW one in a
@@ -122,9 +123,8 @@ export function createConversationBridge({ services, now = Date.now, log = () =>
     if (typeof inherited === 'string' && path.isAbsolute(inherited)) { try { return fs.realpathSync(inherited); } catch { /* fall through */ } }
     const registry = workspaces();
     if (registry?.list) {
-      const list = await registry.list();
-      const first = Array.isArray(list) ? list.find((entry) => typeof entry?.path === 'string' && path.isAbsolute(entry.path)) : undefined;
-      if (first) { try { return fs.realpathSync(first.path); } catch { /* fall through */ } }
+      const first = (await workspaceDirectories(registry)).find((directory) => path.isAbsolute(directory));
+      if (first) { try { return fs.realpathSync(first); } catch { /* fall through */ } }
     }
     throw Object.assign(Error('no workspace could be resolved for a new conversation; pass an absolute cwd'), { code: 'workspace_unknown' });
   }

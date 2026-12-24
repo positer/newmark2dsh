@@ -2221,7 +2221,7 @@ function readPageGlobals() {
         if (typeof ctx.plugin === 'function') {
           ctx.plugin({
             name: 'newmark-core-update-client',
-            inject: ['remote', 'remote.pluginManager'],
+            inject: ['remote', 'remote:pluginManager'],
             apply(child) {
               coreUpdateManager = child?.remote?.pluginManager ?? null;
               child?.effect?.(() => () => { coreUpdateManager = null; }, 'newmark-core-update-manager');

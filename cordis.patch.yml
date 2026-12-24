@@ -27,6 +27,9 @@
 #
 #   time-context       the step clock. Every shipped preset mounts it; `dsh-time-context`
 #                      injects a source-attributed time reading into the request history.
+#   progress-updates   DSH 0.4's progress-status guidance section, mounted by the shipped standard,
+#                      ptc and cordis presets with no configuration. Dev and rDev carry it so their
+#                      PTC sessions keep the host's current progress behavior.
 #   tool-schedule      `schedule_create` / `_list` / `_view` / `_edit`. The host composes the
 #                      `dsh-schedule` service, and its own composition comment says the four
 #                      reminder tools "belong to the standard, cordis, and ptc presets, which
@@ -55,10 +58,9 @@
 # Kept as deliberate differences from the shipped presets, each stated where it lives:
 #   * `tool-subagent-control` keeps the schema default `interrupt: true`, so `interrupt_agent`
 #     exists; the shipped presets pass `interrupt: false`.
-#   * `workflow-ptc` / `tool-workflow` stay disabled, matching the shipped `ptc` preset, because
-#     this preset presents PTC.
-#   * `tool-ralph` stays declared and disabled: its package is still installed and its row is a
-#     capability a patch can enable, not a reference to something gone.
+# Retired with DSH 0.4: `workflow-ptc`, `tool-workflow` and `tool-ralph` are no longer packages
+# installed by the host, so their disabled rows are gone from both presets. Keeping an unresolved
+# row would fail the preset parity gate and can break the whole preset when the loader validates it.
 #
 # `preset-dev` is the *creator mode*: it carries the same kernel-modification
 # capability the shipped `cordis` preset ("创造模式" / Creator mode) grants. That
@@ -138,6 +140,8 @@
                 Define the goal, the acceptance criteria and the evidence that proves completion before writing code. Prefer the smallest change that satisfies the requirement, prefer existing patterns over new machinery, and verify with a real run — a command, a measurement, a read-back of the actual artifact — rather than with prose. Distinguish measured facts from hypotheses from guesses, and label them as such. Admit uncertainty instead of manufacturing confidence: an unverified claim presented as verified is the worst possible outcome.
 
                 Every piece of work here is reviewed by Gemini and Claude Code, so leave it reviewable: keep the diff tight, keep naming and structure consistent with `taste.md`, and state what you changed, why, and how you verified it.
+          - id: progress-updates
+            name: '@deepseek-ai/dsh-progress-updates'
           # --- Workspace RAG memory: workspace-scoped, preset-only ------------
           # Noise-filtered passive push, autonomous thinking recall, protocol and
           # mandatory closing write-back; five active tools are globally registered.
@@ -249,20 +253,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -366,6 +356,8 @@
                 Define the goal, the acceptance criteria and the evidence that proves completion before writing code. Prefer the smallest change that satisfies the requirement, prefer existing patterns over new machinery, and verify with a real run — a command, a measurement, a read-back of the actual artifact — rather than with prose. Distinguish measured facts from hypotheses from guesses, and label them as such. Admit uncertainty instead of manufacturing confidence: an unverified claim presented as verified is the worst possible outcome.
 
                 Every piece of work here is reviewed by Gemini and Claude Code, so leave it reviewable: keep the diff tight, keep naming and structure consistent with `taste.md`, and state what you changed, why, and how you verified it.
+          - id: progress-updates
+            name: '@deepseek-ai/dsh-progress-updates'
           # --- Workspace RAG memory: workspace-scoped, preset-only ------------
           # Noise-filtered passive push, autonomous thinking recall, protocol and
           # mandatory closing write-back; five active tools are globally registered.
@@ -470,20 +462,6 @@
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

@@ -16,7 +16,7 @@ import { shellDefinition } from './lib/shell.js';
 import { createWechatChannel } from './lib/wechat-channel.js';
 import { CLAWBOT_FILE, createCommunicationFamily, syncCommunicationConfig } from './lib/communication-tools.js';
 import { syncPretokenConfig } from './lib/startup-checks.js';
-import { MONITOR_DEFAULTS, uniqueRoots } from './lib/workspace-diff.js';
+import { MONITOR_DEFAULTS, uniqueRoots, workspaceDirectories } from './lib/workspace-diff.js';
 import { UPLOAD_MAX_BYTES } from './lib/upload-store.js';
 import { readCoreSelection } from '../agent-api/lib/core-model.js';
 import { startDesktopPet, stopDesktopPet, companionPetEvents, notifyDesktopPet, updateDesktopPetFocus, claimDesktopPetNotice, updateDesktopPetTheme, updateDesktopPetExpression, currentDesktopPetExpression, updateDesktopPetLocale, writeDesktopPetVoiceResult, updateDesktopPetVoice, updateDesktopPetDraft } from '../computeruse/lib/desktop-pet.js';
@@ -451,8 +451,7 @@ export function apply(ctx, config) {
     if (typeof config?.watchRoot === 'string' && config.watchRoot.trim()) roots.push(config.watchRoot);
     try {
       const registry = ctx.get?.('workspaceRegistry');
-      const list = await registry?.list?.();
-      for (const entry of Array.isArray(list) ? list : []) if (typeof entry?.path === 'string') roots.push(entry.path);
+      for (const directory of await workspaceDirectories(registry)) roots.push(directory);
     } catch (e) { ctx.logger?.warn?.('newmate/watch-roots: ' + e.message); }
     // Registered workspaces can nest, and each one is monitored AS ITSELF: the parent skips the
     // subtrees that are workspaces of their own (planWorkspaces), so a nested project is not starved by

@@ -129,6 +129,42 @@ export function uniqueRoots(roots = []) {
 }
 
 /**
+ * Directory of one registered workspace on both DSH host shapes.
+ *
+ * DSH 0.4's WorkspaceEntity removed `.path` and keeps directories in the environment named by
+ * `defaultEnvironmentId`. The owning environments service exposes the main directory through
+ * `mainDirectory(id)`; older hosts still return `path` directly. Prefer the new interface and
+ * keep the removed property only as a legacy fallback. A stale environment entry is omitted
+ * rather than allowed to hide every other registered workspace.
+ */
+export function workspaceDirectoryOf(registry, entry) {
+  if (!entry || typeof entry !== 'object') return undefined;
+  const environmentId = entry.defaultEnvironmentId;
+  if (typeof environmentId === 'string' && environmentId.trim()) {
+    const environments = registry?.environments;
+    if (environments && typeof environments.mainDirectory === 'function') {
+      try {
+        const directory = environments.mainDirectory(environmentId);
+        if (typeof directory === 'string' && directory.trim()) return directory;
+      } catch { /* fall through to the legacy field, then omission */ }
+    }
+  }
+  return typeof entry.path === 'string' && entry.path.trim() ? entry.path : undefined;
+}
+
+/** All registered workspace directories in registry order; accepts sync or async old adapters. */
+export async function workspaceDirectories(registry) {
+  const list = await registry?.list?.();
+  if (!Array.isArray(list)) return [];
+  const directories = [];
+  for (const entry of list) {
+    const directory = workspaceDirectoryOf(registry, entry);
+    if (directory) directories.push(directory);
+  }
+  return directories;
+}
+
+/**
  * Per-directory recency, from the PREVIOUS snapshot: the newest mtime known in each directory.
  *
  * The walk's budget is finite, so the order it spends that budget in decides what can be seen at all.
